@@ -1,0 +1,1963 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Access Hub 3R</title>
+  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;700;800&family=IBM+Plex+Mono:wght@400;600;700&display=swap" rel="stylesheet"/>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <script src="https://unpkg.com/pdfmake@0.2.7/build/pdfmake.min.js"></script>
+  <script src="https://unpkg.com/pdfmake@0.2.7/build/vfs_fonts.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body, #root { height: 100%; }
+    body { background: #06070f; font-family: 'IBM Plex Mono', 'Courier New', monospace; overflow: hidden; }
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: #080a14; }
+    ::-webkit-scrollbar-thumb { background: #1c2238; border-radius: 3px; }
+    button { transition: filter 0.12s; }
+    button:hover { filter: brightness(1.18); }
+    input[type="file"] { display: none; }
+    .drop-zone { border: 2px dashed #1c2238; border-radius: 12px; padding: 52px 40px; text-align: center; cursor: pointer; transition: all 0.2s; }
+    .sp-drop:hover, .sp-drop.drag-over  { border-color: #4a9eff; background: #080e1a; }
+    .ok-drop:hover, .ok-drop.drag-over  { border-color: #00c2e0; background: #05101a; }
+    .drop-zone.drag-over { transform: scale(1.01); }
+    .toast { position:fixed; bottom:76px; left:50%; transform:translateX(-50%); background:#0a0c18; border:1px solid #4a9eff; color:#d8e4f8; padding:9px 18px; border-radius:5px; font-size:11px; font-family:'IBM Plex Mono',monospace; z-index:9999; pointer-events:none; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+  const { useState, useEffect, useRef, useCallback } = React;
+
+  /* ─── SHARED ──────────────────────────────────────────────── */
+  const SAVE_VERSION = 1;
+
+  const BRAND = {
+    accent:  "#c8f060",
+    accentB: "#4a9eff",
+    accentO: "#00c2e0",
+    bg:      "#06070f",
+    surface: "#090b16",
+    border:  "#1c2238",
+    text:    "#d0d8f0",
+    muted:   "#364060",
+    font:    "'IBM Plex Mono','Courier New',monospace",
+    display: "'Syne','IBM Plex Mono',monospace",
+  };
+
+  function Toast({ message, type, accentColor }) {
+    const cols = { success:"#20d080", error:"#e83060", info: accentColor || BRAND.accentB };
+    return <div className="toast" style={{ borderColor:cols[type]||BRAND.accentB, color:cols[type]||BRAND.text }}>{message}</div>;
+  }
+
+  /* ─── SAILPOINT ENGINE ────────────────────────────────────── */
+  /* SP colour helpers */
+  const SP_RISK_COLORS = {
+    Critical: { bg:"#2d0a0a", border:"#ff2d2d", text:"#ff6b6b", dot:"#ff2d2d" },
+    High:     { bg:"#2d1a0a", border:"#ff7c1a", text:"#ffab5c", dot:"#ff7c1a" },
+    Medium:   { bg:"#2d2a0a", border:"#f5c518", text:"#f5d857", dot:"#f5c518" },
+    Low:      { bg:"#0a2d1a", border:"#1aff7c", text:"#5cffab", dot:"#1aff7c" },
+    Unknown:  { bg:"#1a1a2e", border:"#555",    text:"#888",    dot:"#555"    },
+  };
+  const SP_STATUS_COLORS = { Active:"#1aff7c", Dormant:"#ff7c1a", Disabled:"#888", Unknown:"#555" };
+  const SP_rc = (level) => SP_RISK_COLORS[level] || SP_RISK_COLORS.Unknown;
+
+  function SP_parseCSV(text) {
+      const result = Papa.parse(text.trim(), { header: true, skipEmptyLines: true });
+      const fatalErrors = result.errors.filter(e => e.type !== "Delimiter" && e.code !== "TooFewFields" && e.code !== "TooManyFields");
+      if (result.data.length === 0) throw new Error(fatalErrors[0]?.message || "No data parsed from CSV.");
+      return result.data.map((row, i) => {
+        const entitlements = (row.entitlements || "").split(";;").filter(Boolean).map(e => {
+          const parts = e.split("|");
+          return {
+            name: parts[0] || "",
+            type: parts[1] || "",
+            source: parts[2] || "",
+            privileged: (parts[3] || "N").trim().toUpperCase() === "Y",
+          };
+        });
+        const certificationHistory = (row.certification_history || "").split(";;").filter(Boolean);
+        return {
+          _idx: i,
+          id: row.id || `SA-${String(i+1).padStart(4,"0")}`,
+          accountName: row.account_name || "",
+          displayName: row.display_name || "",
+          owner: row.owner_email || "",
+          ownerName: row.owner_name || "",
+          department: row.department || "",
+          environment: row.environment || "",
+          lastCertified: row.last_certified || "",
+          lastLogin: row.last_login || "",
+          status: row.status || "Unknown",
+          riskScore: parseInt(row.risk_score) || 0,
+          riskLevel: row.risk_level || "Unknown",
+          entitlements,
+          certificationHistory,
+          decision: null,
+        };
+      });
+    }
+  
+    /* ─────────────────────────────────────────
+       JSON save / load (progress)
+    ───────────────────────────────────────── */
+    
+  function SP_exportProgressJSON(accounts, filename) {
+      const payload = {
+        _version: SAVE_VERSION,
+        _savedAt: new Date().toISOString(),
+        _source: filename,
+        accounts,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement("a");
+      a.href     = url;
+      a.download = `IAM_Progress_${filename.replace(/\.[^.]+$/, "")}_${Date.now()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+  function SP_parseProgressJSON(text) {
+      const payload = JSON.parse(text);
+      if (!payload.accounts || !Array.isArray(payload.accounts))
+        throw new Error("Invalid progress file — missing accounts array.");
+      // Validate decision values
+      const valid = new Set(["certify", "revoke", "escalate", null]);
+      payload.accounts.forEach((a, i) => {
+        if (!valid.has(a.decision))
+          throw new Error(`Row ${i}: invalid decision value "${a.decision}"`);
+      });
+      return { accounts: payload.accounts, filename: payload._source || "progress.json" };
+    }
+  
+    /* ─────────────────────────────────────────
+       PDF export  — FIXED
+       Bugs fixed vs original:
+         #1  didDrawCell returning false (no-op suppression) — replaced with
+             didParseCell to set text colour before draw; no custom draw needed.
+         #2  Dead `decisionColor` object removed.
+         #3  data.cell.padding('left') → NaN — removed; colour handled by didParseCell.
+         #4  autoTable continuation pages had white background — fixed via
+             didDrawPage hook that fills bg on every page autoTable creates.
+         #6  exportPDF errors inside setTimeout unhandled — wrapped in try/catch,
+             setExporting(false) always runs in finally via callback.
+         #9  Fragile null key coercion — replaced with explicit helper function.
+    ───────────────────────────────────────── */
+
+  function SP_decisionText(decision) {
+      if (decision === "certify")  return "CERTIFIED";
+      if (decision === "revoke")   return "REVOKED";
+      if (decision === "escalate") return "ESCALATED";
+      return "PENDING";
+    }
+
+  function SP_decisionRGB(decision) {
+      if (decision === "certify")  return [26, 255, 124];
+      if (decision === "revoke")   return [255, 107, 107];
+      if (decision === "escalate") return [255, 171, 92];
+      return [136, 136, 136];
+    }
+  
+    // Fill a page background — called from didDrawPage
+
+  function SP_fillPageBg(doc, isLandscape) {
+      const w = isLandscape ? 297 : 210;
+      const h = isLandscape ? 210 : 297;
+      doc.setFillColor(6, 6, 15);
+      doc.rect(0, 0, w, h, "F");
+    }
+
+  function SP_exportPDF(accounts, filename, onDone) {
+    try {
+      const now       = new Date().toLocaleString();
+      const certified = accounts.filter(a => a.decision === 'certify');
+      const revoked   = accounts.filter(a => a.decision === 'revoke');
+      const escalated = accounts.filter(a => a.decision === 'escalate');
+      const pending   = accounts.filter(a => !a.decision);
+      const pct       = accounts.length
+        ? Math.round(accounts.filter(a=>a.decision).length / accounts.length * 100) + '%'
+        : '0%';
+
+      /* ── pdfmake report engine — white bg, black text ── */
+      const FONT  = 'Roboto';
+      const riskColor = (l) =>
+        l==='Critical'||l==='CRITICAL' ? '#b41e1e' :
+        l==='High'    ||l==='HIGH'     ? '#b46400' :
+        l==='Medium'  ||l==='MEDIUM'   ? '#7a6e00' : '#1a7a3c';
+
+      /* Standard table layout — white/light-gray rows, grey borders */
+      const stdLayout = (headerColor) => ({
+        fillColor: (ri) => ri === 0 ? headerColor : (ri % 2 === 0 ? '#ffffff' : '#f4f4f4'),
+        hLineWidth: () => 0.5,
+        vLineWidth: () => 0.5,
+        hLineColor: () => '#cccccc',
+        vLineColor: () => '#cccccc',
+        paddingLeft:   () => 4,
+        paddingRight:  () => 4,
+        paddingTop:    () => 3,
+        paddingBottom: () => 3,
+      });
+
+      /* Build a header cell */
+      const hdr = (text) => ({ text, color: '#ffffff', fontSize: 6.5, bold: true });
+
+      /* Build a data cell — black text, optional colour override */
+      const cell = (text, opts) => ({
+        text: String(text ?? ''),
+        fontSize: 6.5,
+        color: '#000000',
+        ...opts
+      });
+
+      /* Risk cell — coloured text */
+      const riskCell = (lvl) => cell(lvl, { color: riskColor(lvl), bold: true });
+
+      /* Cover stat box row */
+      const statRow = (pairs, accent) => ({
+        columns: pairs.map(([label, val]) => ({
+          stack: [
+            { text: String(val), fontSize: 18, bold: true, color: accent, alignment: 'center' },
+            { text: label, fontSize: 7, color: '#555555', alignment: 'center' },
+          ],
+          width: '*',
+          margin: [4, 0, 4, 0],
+        })),
+        columnGap: 8,
+        margin: [0, 8, 0, 0],
+      });
+
+      /* Section divider heading used between action groups */
+      const sectionHeading = (title, sub, color) => ([
+        { canvas: [{ type:'rect', x:0, y:0, w:769, h:18, color }] },
+        {
+          columns: [
+            { text: title, color:'#ffffff', fontSize:11, bold:true, margin:[0,-16,0,0] },
+            { text: sub,   color:'#dddddd', fontSize:7,            margin:[0,-12,0,0], alignment:'right' },
+          ],
+          margin:[0,0,0,6],
+          columnGap: 10,
+        },
+      ]);
+
+      const SP_BLUE = '#1e5090';
+      const content = [];
+
+      /* ── Cover ── */
+      content.push(
+        /* Title block */
+        { canvas:[{ type:'rect', x:0,y:0, w:769, h:28, color: SP_BLUE }] },
+        {
+          columns:[
+            { stack:[
+                { text:'SailPoint IdentityNow', fontSize:18, bold:true, color:'#ffffff', margin:[0,-26,0,0] },
+                { text:'Service Account Recertification Report', fontSize:9, color:'#aac8f8' },
+              ], width:'*'
+            },
+          ],
+          margin:[0,0,0,4],
+        },
+        { text: 'Campaign: CERT-2026-Q2  |  Generated: '+now+'  |  Source: '+filename,
+          fontSize:7, color:'#666666', margin:[0,4,0,4] },
+        { canvas:[{type:'line',x1:0,y1:0,x2:769,y2:0,lineWidth:0.5,lineColor:'#cccccc'}], margin:[0,0,0,8] },
+
+        /* Stats */
+        statRow([
+          ['Total Accounts', accounts.length],
+          ['Certified',      certified.length],
+          ['Revoked',        revoked.length],
+          ['Escalated',      escalated.length],
+          ['Pending',        pending.length],
+          ['Completion',     pct],
+        ], SP_BLUE),
+
+        /* Risk distribution */
+        { canvas:[{type:'line',x1:0,y1:0,x2:769,y2:0,lineWidth:0.5,lineColor:'#cccccc'}], margin:[0,10,0,4] },
+        { text:'Risk Distribution', fontSize:9, bold:true, color: SP_BLUE, margin:[0,0,0,4] },
+        { columns: (() => {
+            const rd={Critical:0,High:0,Medium:0,Low:0};
+            accounts.forEach(a=>{
+              const k=a.riskLevel==='CRITICAL'?'Critical':a.riskLevel==='HIGH'?'High':a.riskLevel==='MEDIUM'?'Medium':a.riskLevel==='LOW'?'Low':a.riskLevel;
+              if(k in rd) rd[k]++;
+            });
+            return Object.entries(rd).map(([lvl,cnt])=>({
+              stack:[
+                {text:String(cnt), fontSize:16, bold:true, color:riskColor(lvl), alignment:'center'},
+                {text:lvl, fontSize:7, color:'#555555', alignment:'center'},
+              ], width:'*', margin:[4,0,4,0],
+            }));
+          })(), columnGap:8, margin:[0,0,0,10] },
+
+        /* Progress */
+        { text:'Campaign Progress', fontSize:9, bold:true, color: SP_BLUE, margin:[0,0,0,4] },
+        { columns:[
+            ...[['Certified',certified.length,'#1a7a3c'],['Revoked',revoked.length,'#b41e1e'],['Escalated',escalated.length,'#b46400'],['Pending',pending.length,'#777777']].map(([l,n,c])=>({
+              stack:[
+                {text:String(n), fontSize:13, bold:true, color:c, alignment:'center'},
+                {text:l, fontSize:7, color:'#555555', alignment:'center'},
+              ], width:'*', margin:[4,0,4,0],
+            })),
+          ], columnGap:8 },
+
+        { text:' ', margin:[0,6,0,0] },
+      );
+
+      /* ── Certified section ── */
+      if (certified.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        content.push(...sectionHeading(
+          'Certified  ('+certified.length+' account'+(certified.length!==1?'s':'')+')',
+          pct+' complete  |  Access confirmed', '#1a7a3c'));
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['auto','*','*','*',60,30,60,50,50,50],
+            body:[
+              ['ID','Account Name','Display Name','Owner','Risk','Score','Environment','Status','Last Login','Last Certified'].map(hdr),
+              ...certified.map(a=>[
+                cell(a.id), cell(a.accountName), cell(a.displayName), cell(a.ownerName),
+                riskCell(a.riskLevel), cell(a.riskScore), cell(a.environment),
+                cell(a.status), cell(a.lastLogin), cell(a.lastCertified),
+              ]),
+            ],
+          },
+          layout: stdLayout('#1a7a3c'),
+        });
+      }
+
+      /* ── Revoked section ── */
+      if (revoked.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        content.push(...sectionHeading(
+          'Revoked  ('+revoked.length+' account'+(revoked.length!==1?'s':'')+')',
+          'Access removed', '#b41e1e'));
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['auto','*','*','*',60,30,50,50,50,30,'*'],
+            body:[
+              ['ID','Account Name','Display Name','Owner','Risk','Score','Env','Status','Last Login','Ents','Last Cert'].map(hdr),
+              ...revoked.map(a=>[
+                cell(a.id), cell(a.accountName), cell(a.displayName), cell(a.ownerName),
+                riskCell(a.riskLevel), cell(a.riskScore), cell(a.environment),
+                cell(a.status), cell(a.lastLogin),
+                cell(a.entitlements.length),
+                cell(a.certificationHistory.slice(-1)[0]||'-'),
+              ]),
+            ],
+          },
+          layout: stdLayout('#b41e1e'),
+        });
+      }
+
+      /* ── Escalated section ── */
+      if (escalated.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        /* Reason breakdown */
+        const reasons={};
+        escalated.forEach(a=>{
+          const r=a.riskScore>=80?'High-risk privileged':a.ownerName.includes('Unknown')?'Orphaned account':a.status==='Dormant'?'Dormant - needs review':'Manager review required';
+          reasons[r]=(reasons[r]||0)+1;
+        });
+        content.push(...sectionHeading(
+          'Escalated  ('+escalated.length+' account'+(escalated.length!==1?'s':'')+')',
+          'Requires further review', '#b46400'));
+        content.push({
+          columns: Object.entries(reasons).map(([r,n])=>({
+            text: r+': '+n, fontSize:7, color:'#b46400', width:'auto',
+          })),
+          columnGap:16, margin:[0,0,0,6],
+        });
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['auto','*','*','*',60,30,50,50,'*'],
+            body:[
+              ['ID','Account Name','Owner','Dept','Risk','Score','Status','Last Login','Reason'].map(hdr),
+              ...escalated.map(a=>{
+                const r=a.riskScore>=80?'High-risk privileged':a.ownerName.includes('Unknown')?'Orphaned account':a.status==='Dormant'?'Dormant - needs review':'Manager review required';
+                return[
+                  cell(a.id), cell(a.accountName), cell(a.ownerName), cell(a.department),
+                  riskCell(a.riskLevel), cell(a.riskScore), cell(a.status), cell(a.lastLogin), cell(r),
+                ];
+              }),
+            ],
+          },
+          layout: stdLayout('#b46400'),
+        });
+      }
+
+      /* ── Pending section ── */
+      if (pending.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        content.push(...sectionHeading(
+          'Pending  ('+pending.length+' account'+(pending.length!==1?'s':'')+')',
+          'No decision recorded', '#666666'));
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['auto','*','*','*',60,30,50,50,50],
+            body:[
+              ['ID','Account Name','Owner','Dept','Risk','Score','Status','Last Login','Last Certified'].map(hdr),
+              ...pending.map(a=>[
+                cell(a.id), cell(a.accountName), cell(a.ownerName), cell(a.department),
+                riskCell(a.riskLevel), cell(a.riskScore), cell(a.status), cell(a.lastLogin), cell(a.lastCertified),
+              ]),
+            ],
+          },
+          layout: stdLayout('#666666'),
+        });
+      }
+
+      /* ── Generate ── */
+      const docDef = {
+        pageSize:'A4', pageOrientation:'landscape',
+        pageMargins:[14,14,14,20],
+        content,
+        defaultStyle:{ font:'Roboto', fontSize:7, color:'#000000' },
+        footer:(page,pages)=>({
+          columns:[
+            {text:'CONFIDENTIAL  |  SailPoint IAM Recertification Report  |  '+now, fontSize:6.5, color:'#999999', margin:[14,0,14,0]},
+            {text:'Page '+page+' of '+pages, fontSize:6.5, color:'#999999', alignment:'right', margin:[0,0,14,0]},
+          ],
+        }),
+      };
+      pdfMake.createPdf(docDef).download('SailPoint_Recertification_'+filename.replace(/\.[^.]+$/,'')+'_'+Date.now()+'.pdf');
+      onDone(null);
+    } catch(err){ console.error('SP PDF error:',err); onDone(err); }
+  }
+  
+    /* ─────────────────────────────────────────
+       Toast notification
+    ───────────────────────────────────────── */
+
+  function SP_UploadScreen({ onLoad }) {
+      const [dragging,  setDragging]  = useState(false);
+      const [error,     setError]     = useState("");
+      const [loadMode,  setLoadMode]  = useState("csv"); // "csv" | "json"
+      const csvRef  = useRef();
+      const jsonRef = useRef();
+  
+      const handleCSV = (file) => {
+        if (!file) return;
+        if (!file.name.toLowerCase().endsWith(".csv")) {
+          setError("Please select a .csv file."); return;
+        }
+        setError("");
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          try {
+            const accounts = SP_parseCSV(e.target.result);
+            if (accounts.length === 0) throw new Error("No data rows found.");
+            onLoad(accounts, file.name, false);
+          } catch (err) { setError(`CSV error: ${err.message}`); }
+        };
+        reader.readAsText(file);
+      };
+  
+      const handleJSON = (file) => {
+        if (!file) return;
+        if (!file.name.toLowerCase().endsWith(".json")) {
+          setError("Please select a .json progress file."); return;
+        }
+        setError("");
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          try {
+            const { accounts, filename } = SP_parseProgressJSON(e.target.result);
+            if (accounts.length === 0) throw new Error("No accounts in progress file.");
+            onLoad(accounts, filename, true);
+          } catch (err) { setError(`JSON error: ${err.message}`); }
+        };
+        reader.readAsText(file);
+      };
+  
+      const onDrop = (e) => {
+        e.preventDefault(); setDragging(false);
+        const file = e.dataTransfer.files[0];
+        if (!file) return;
+        if (file.name.toLowerCase().endsWith(".json")) handleJSON(file);
+        else handleCSV(file);
+      };
+  
+      return (
+        <div style={{ minHeight:"100vh", background:"#06060f", color:"#e0e0f0", fontFamily:"'IBM Plex Mono','Courier New',monospace", display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", padding:40 }}>
+          {/* Logo */}
+          <div style={{ textAlign:"center", marginBottom:44 }}>
+            <div style={{ fontSize:38, color:"#4a9eff", marginBottom:10 }}>⬡</div>
+            <div style={{ fontSize:20, fontWeight:700, letterSpacing:2 }}>
+              SailPoint <span style={{ background:"#0d3060", color:"#4a9eff", fontSize:13, padding:"3px 10px", borderRadius:4, marginLeft:8 }}>IdentityNow</span>
+            </div>
+            <div style={{ fontSize:12, color:"#555", marginTop:6 }}>Service Account Recertification Tool · Q2 2026</div>
+          </div>
+  
+          {/* Mode tabs */}
+          <div style={{ display:"flex", gap:0, marginBottom:20, border:"1px solid #1a1a2e", borderRadius:6, overflow:"hidden" }}>
+            {[["csv","📄 Load CSV Dataset"],["json","💾 Resume from JSON"]].map(([m,label]) => (
+              <button key={m} onClick={() => setLoadMode(m)} style={{ background: loadMode===m ? "#0d2040":"#08081a", border:"none", borderRight: m==="csv"?"1px solid #1a1a2e":"none", color: loadMode===m ? "#4a9eff":"#555", padding:"9px 22px", fontSize:12, cursor:"pointer", fontFamily:"'IBM Plex Mono',monospace", fontWeight: loadMode===m ? 700:400 }}>
+                {label}
+              </button>
+            ))}
+          </div>
+  
+          {/* Drop zone */}
+          <div
+            className={`drop-zone${dragging?" drag-over":""}`}
+            style={{ width:"100%", maxWidth:540 }}
+            onClick={() => loadMode==="csv" ? csvRef.current.click() : jsonRef.current.click()}
+            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+          >
+            <div style={{ fontSize:42, marginBottom:14 }}>{loadMode==="csv" ? "📂" : "💾"}</div>
+            {loadMode==="csv" ? (
+              <>
+                <div style={{ fontSize:14, color:"#c0c0d0", marginBottom:8 }}>Drop a CSV file here, or click to browse</div>
+                <div style={{ fontSize:10, color:"#444", lineHeight:1.6 }}>
+                  Required columns: id · account_name · display_name · owner_email · owner_name<br/>
+                  department · environment · last_certified · last_login · status<br/>
+                  risk_score · risk_level · entitlements · certification_history
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize:14, color:"#c0c0d0", marginBottom:8 }}>Drop a JSON progress file here, or click to browse</div>
+                <div style={{ fontSize:10, color:"#444" }}>Resume a previously saved recertification session with all decisions intact</div>
+              </>
+            )}
+            <input ref={csvRef}  type="file" accept=".csv"  onChange={e => handleCSV(e.target.files[0])}/>
+            <input ref={jsonRef} type="file" accept=".json" onChange={e => handleJSON(e.target.files[0])}/>
+          </div>
+  
+          {error && <div style={{ marginTop:14, color:"#ff6b6b", fontSize:12 }}>⚠ {error}</div>}
+  
+          {/* Sample datasets */}
+        </div>
+      );
+    }
+  
+    /* ─────────────────────────────────────────
+       Main Application
+    ───────────────────────────────────────── */
+
+  function SPApp() {
+      const [accounts,     setAccounts]     = useState(null);
+      const [filename,     setFilename]     = useState("");
+      const [isResume,     setIsResume]     = useState(false);
+      const [selected,     setSelected]     = useState(null);
+      const [filter,       setFilter]       = useState("All");
+      const [statusFilter, setStatusFilter] = useState("All");
+      const [search,       setSearch]       = useState("");
+      const [decisionFilter, setDecisionFilter] = useState("All");
+      const [page,         setPage]         = useState(0);
+      const [submitted,    setSubmitted]    = useState(false);
+      const [exporting,    setExporting]    = useState(false);
+      const [toast,        setToast]        = useState(null);
+      const [animIn,       setAnimIn]       = useState(false);
+      const PAGE_SIZE = 50;
+  
+      useEffect(() => { if (accounts) setTimeout(() => setAnimIn(true), 50); }, [accounts]);
+  
+      const showToast = useCallback((message, type="info", duration=3000) => {
+        setToast({ message, type });
+        setTimeout(() => setToast(null), duration);
+      }, []);
+  
+      const decide = useCallback((id, decision) =>
+        setAccounts(prev => prev.map(a => a.id === id ? { ...a, decision } : a)), []);
+  
+      const handleLoad = useCallback((rows, fname, resume) => {
+        setAccounts(rows);
+        setFilename(fname);
+        setIsResume(resume);
+        setSubmitted(false);
+        setSelected(null);
+        setPage(0);
+        setFilter("All");
+        setStatusFilter("All");
+        setSearch("");
+        setDecisionFilter("All");
+        setAnimIn(false);
+      }, []);
+  
+      // FIX #6: try/catch with always-runs finally via callback pattern
+      const handleExportPDF = useCallback(() => {
+        if (exporting) return;
+        setExporting(true);
+        // Small delay so React can re-render the button state before heavy PDF work
+        setTimeout(() => {
+          SP_exportPDF(accounts, filename, (err) => {
+            setExporting(false);
+            if (err) {
+              showToast(`PDF export failed: ${err.message}`, "error", 5000);
+            } else {
+              showToast("PDF exported successfully", "success");
+            }
+          });
+        }, 80);
+      }, [accounts, filename, exporting, showToast]);
+  
+      const handleExportJSON = useCallback(() => {
+        try {
+          SP_exportProgressJSON(accounts, filename);
+          showToast("Progress saved to JSON", "success");
+        } catch (err) {
+          showToast(`Save failed: ${err.message}`, "error");
+        }
+      }, [accounts, filename, showToast]);
+  
+      // bulkDecide must be defined before any early return (Rules of Hooks)
+      // It reads filter state directly so it can live here safely
+      const bulkDecide = useCallback((decision) => {
+        if (!accounts) return;
+        setAccounts(prev => {
+          // Re-derive filtered ids at call time using current state
+          const ids = new Set(prev.filter(a => {
+            if (filter !== "All" && a.riskLevel !== filter) return false;
+            if (statusFilter !== "All" && a.status !== statusFilter) return false;
+            if (decisionFilter === "Pending"   && a.decision !== null) return false;
+            if (decisionFilter === "Certified" && a.decision !== "certify") return false;
+            if (decisionFilter === "Revoked"   && a.decision !== "revoke") return false;
+            if (decisionFilter === "Escalated" && a.decision !== "escalate") return false;
+            if (search) {
+              const q = search.toLowerCase();
+              return a.accountName.toLowerCase().includes(q)
+                || a.displayName.toLowerCase().includes(q)
+                || a.department.toLowerCase().includes(q)
+                || a.ownerName.toLowerCase().includes(q)
+                || a.id.toLowerCase().includes(q);
+            }
+            return true;
+          }).map(a => a.id));
+          return prev.map(a => ids.has(a.id) ? { ...a, decision } : a);
+        });
+        setPage(0);
+      }, [accounts, filter, statusFilter, decisionFilter, search]);
+  
+      if (!accounts) return <SP_UploadScreen onLoad={handleLoad}/>;
+  
+      const filtered = accounts.filter(a => {
+        if (filter !== "All" && a.riskLevel !== filter) return false;
+        if (statusFilter !== "All" && a.status !== statusFilter) return false;
+        if (decisionFilter === "Pending"   && a.decision !== null) return false;
+        if (decisionFilter === "Certified" && a.decision !== "certify") return false;
+        if (decisionFilter === "Revoked"   && a.decision !== "revoke") return false;
+        if (decisionFilter === "Escalated" && a.decision !== "escalate") return false;
+        if (search) {
+          const q = search.toLowerCase();
+          return a.accountName.toLowerCase().includes(q)
+            || a.displayName.toLowerCase().includes(q)
+            || a.department.toLowerCase().includes(q)
+            || a.ownerName.toLowerCase().includes(q)
+            || a.id.toLowerCase().includes(q);
+        }
+        return true;
+      });
+  
+      const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+      const safePage   = Math.min(page, totalPages - 1);
+      const paged      = filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+  
+      const undecided  = accounts.filter(a => !a.decision).length;
+      const certified  = accounts.filter(a => a.decision === "certify").length;
+      const revoked    = accounts.filter(a => a.decision === "revoke").length;
+      const escalated  = accounts.filter(a => a.decision === "escalate").length;
+      const progress   = Math.round(((accounts.length - undecided) / accounts.length) * 100);
+      const selectedAcc= accounts.find(a => a.id === selected);
+  
+      // Style helpers
+      const S = {
+        page: { height:"100vh", overflow:"hidden", background:"#06060f", color:"#e0e0f0", fontFamily:"'IBM Plex Mono','Courier New',monospace", display:"flex", flexDirection:"column" },
+        header: { display:"flex", alignItems:"center", justifyContent:"space-between", padding:"14px 22px 12px", borderBottom:"1px solid #1a1a2e", background:"#08081a", flexWrap:"wrap", gap:8 },
+        headerLeft: { display:"flex", alignItems:"center", gap:12 },
+        logoMark: { fontSize:24, color:"#4a9eff" },
+        logoText: { fontSize:13, fontWeight:700, letterSpacing:1 },
+        logoBadge: { background:"#0d3060", color:"#4a9eff", fontSize:10, padding:"2px 7px", borderRadius:4, marginLeft:6 },
+        headerSub: { fontSize:9, color:"#555", marginTop:2 },
+        headerBtns: { display:"flex", alignItems:"center", gap:8, flexWrap:"wrap" },
+        fileBadge: { fontSize:9, color:"#4a9eff", background:"#0d1829", border:"1px solid #4a9eff44", padding:"4px 10px", borderRadius:4, maxWidth:200, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" },
+        resumeBadge: { fontSize:9, color:"#1aff7c", background:"#0a2d1a", border:"1px solid #1aff7c44", padding:"4px 10px", borderRadius:4 },
+        dueBadge: { fontSize:9, color:"#ff7c1a", background:"#2d1a0a", border:"1px solid #ff7c1a44", padding:"4px 10px", borderRadius:4 },
+        btn: (col, bg, border) => ({ background:bg, border:`1px solid ${border}`, color:col, padding:"6px 14px", borderRadius:5, fontSize:10, cursor:"pointer", fontFamily:"'IBM Plex Mono',monospace", fontWeight:600 }),
+        progressSection: { padding:"11px 22px", borderBottom:"1px solid #1a1a2e", background:"#08081a" },
+        progressHeader: { display:"flex", justifyContent:"space-between", marginBottom:5 },
+        progressLabel: { fontSize:9, color:"#555", letterSpacing:1, textTransform:"uppercase" },
+        progressPct: { fontSize:11, color:"#4a9eff", fontWeight:700 },
+        progressBarBg: { height:3, background:"#1a1a2e", borderRadius:2, overflow:"hidden" },
+        progressBarFill: { height:"100%", background:"linear-gradient(90deg,#1aff7c,#4a9eff)", borderRadius:2, transition:"width 0.5s ease", width:`${progress}%` },
+        progressStats: { display:"flex", gap:18, marginTop:6, fontSize:9, flexWrap:"wrap" },
+        filterRow: { display:"flex", alignItems:"center", gap:8, padding:"9px 22px", borderBottom:"1px solid #1a1a2e", flexWrap:"wrap" },
+        searchInput: { flex:1, minWidth:150, background:"#0d0d1a", border:"1px solid #222", color:"#e0e0f0", padding:"5px 10px", borderRadius:5, fontSize:10, fontFamily:"'IBM Plex Mono',monospace", outline:"none" },
+        filterGroup: { display:"flex", gap:4, alignItems:"center", flexWrap:"wrap" },
+        filterLabel: { fontSize:8, color:"#333", marginRight:2 },
+        filterBtn: (active, accentCol) => ({ background: active ? "#0d2040":"#0d0d1a", border:`1px solid ${active ? (accentCol||"#4a9eff"):"#222"}`, color: active ? (accentCol||"#4a9eff"):"#555", padding:"4px 9px", borderRadius:4, fontSize:9, cursor:"pointer", fontFamily:"'IBM Plex Mono',monospace" }),
+        body: { display:"flex", flex:1, overflow:"hidden", minHeight:0 },
+        accountList: { flex:1, overflowY:"auto", padding:"12px 22px", display:"flex", flexDirection:"column", gap:7 },
+        card: (sel, dec) => ({
+          border:`1px solid ${sel?"#4a9eff": dec==="certify"?"#1aff7c44": dec==="revoke"?"#ff2d2d44": dec==="escalate"?"#ff7c1a44":"#1e1e2e"}`,
+          borderRadius:7, padding:"11px 13px", background: sel?"#0d1829":"#0b0b16",
+          cursor:"pointer", transition:"border-color 0.12s, background 0.12s"
+        }),
+        cardTop: { display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:5 },
+        cardLeft: { display:"flex", alignItems:"center", gap:8, minWidth:0 },
+        riskDot: (color) => ({ width:7, height:7, borderRadius:"50%", background:color, flexShrink:0, marginTop:3 }),
+        accountName: { fontSize:11, fontWeight:700, color:"#e0e0f0", letterSpacing:0.3, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" },
+        accountMeta: { fontSize:9, color:"#555", marginTop:1 },
+        cardRight: { display:"flex", alignItems:"center", gap:5, flexWrap:"wrap", justifyContent:"flex-end", flexShrink:0, marginLeft:8 },
+        riskBadge: (r) => ({ fontSize:8, fontWeight:700, padding:"2px 6px", borderRadius:3, border:`1px solid ${r.border}`, background:r.bg, color:r.text, letterSpacing:1, whiteSpace:"nowrap" }),
+        statusBadge: (color) => ({ fontSize:8, color, letterSpacing:0.3, whiteSpace:"nowrap" }),
+        decisionBadge: (dec) => ({ fontSize:8, padding:"2px 6px", borderRadius:3, fontWeight:700, background: dec==="certify"?"#0a2d1a": dec==="revoke"?"#2d0a0a":"#2d1a0a", color: dec==="certify"?"#1aff7c": dec==="revoke"?"#ff6b6b":"#ffab5c", whiteSpace:"nowrap" }),
+        cardMeta: { display:"flex", gap:12, fontSize:8, color:"#3a3a5a", flexWrap:"wrap", marginBottom:7 },
+        cardActions: { display:"flex", gap:5 },
+        btnCertify:  { background:"#0a2d1a", border:"1px solid #1aff7c55", color:"#1aff7c",  padding:"3px 9px", borderRadius:4, fontSize:9, cursor:"pointer", fontFamily:"'IBM Plex Mono',monospace" },
+        btnRevoke:   { background:"#2d0a0a", border:"1px solid #ff2d2d55", color:"#ff6b6b",  padding:"3px 9px", borderRadius:4, fontSize:9, cursor:"pointer", fontFamily:"'IBM Plex Mono',monospace" },
+        btnEscalate: { background:"#2d1a0a", border:"1px solid #ff7c1a55", color:"#ffab5c",  padding:"3px 9px", borderRadius:4, fontSize:9, cursor:"pointer", fontFamily:"'IBM Plex Mono',monospace" },
+        pagination: { display:"flex", alignItems:"center", gap:6, padding:"8px 22px", borderTop:"1px solid #1a1a2e", background:"#08081a", fontSize:9, color:"#555", flexShrink:0 },
+        pageBtn: (dis) => ({ background:"#0d0d1a", border:"1px solid #222", color: dis?"#222":"#666", padding:"4px 10px", borderRadius:4, cursor: dis?"not-allowed":"pointer", fontSize:9, fontFamily:"'IBM Plex Mono',monospace" }),
+        detailPanel: { width:310, flexShrink:0, background:"#08081a", borderLeft:"1px solid #1a1a2e", overflowY:"auto", padding:16, display:"flex", flexDirection:"column" },
+        detailHeader: { display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:14 },
+        detailTitle: { fontSize:11, fontWeight:700, color:"#e0e0f0", wordBreak:"break-all" },
+        detailSub: { fontSize:9, color:"#555", marginTop:2 },
+        closeBtn: { background:"none", border:"none", color:"#444", fontSize:14, cursor:"pointer", padding:2, flexShrink:0 },
+        detailSection: { marginBottom:14 },
+        sectionTitle: { fontSize:8, color:"#4a9eff", letterSpacing:2, textTransform:"uppercase", marginBottom:7, borderBottom:"1px solid #1a1a2e", paddingBottom:4 },
+        detailRow: { display:"flex", justifyContent:"space-between", fontSize:9, marginBottom:4 },
+        detailKey: { color:"#555", flexShrink:0, marginRight:8 },
+        detailVal: { color:"#c0c0d0", textAlign:"right", wordBreak:"break-all" },
+        entRow: { display:"flex", justifyContent:"space-between", alignItems:"flex-start", padding:"5px 0", borderBottom:"1px solid #111" },
+        entName: { fontSize:9, color:"#c0c0d0", fontWeight:600 },
+        entMeta: { fontSize:8, color:"#444", marginTop:1 },
+        privBadge: { fontSize:7, color:"#ff6b6b", background:"#2d0a0a", border:"1px solid #ff2d2d44", padding:"1px 4px", borderRadius:3, letterSpacing:1, flexShrink:0, marginLeft:4 },
+        histRow: { fontSize:9, color:"#555", padding:"3px 0", borderBottom:"1px solid #0d0d0d" },
+        submitBar: { flexShrink:0, background:"#08081a", borderTop:"1px solid #1a1a2e", display:"flex", justifyContent:"space-between", alignItems:"center", padding:"10px 22px" },
+        btnPrimary: (en) => ({ background:"linear-gradient(135deg,#0d3060,#1a5cb0)", border:"1px solid #4a9eff", color:"#e0e0f0", padding:"8px 18px", borderRadius:5, fontSize:10, cursor: en?"pointer":"not-allowed", fontFamily:"'IBM Plex Mono',monospace", fontWeight:700, opacity: en?1:0.4 }),
+      };
+  
+      /* ── Submit / success screen ── */
+      if (submitted) {
+        return (
+          <div style={S.page}>
+            {toast && <Toast {...toast}/>}
+            <div style={{ maxWidth:540, margin:"60px auto", textAlign:"center", padding:44, background:"#08081a", border:"1px solid #1a1a2e", borderRadius:12 }}>
+              <div style={{ fontSize:50, color:"#1aff7c", marginBottom:14 }}>✓</div>
+              <h2 style={{ fontSize:18, color:"#e0e0f0", fontWeight:700, marginBottom:8 }}>Campaign Submitted</h2>
+              <p style={{ fontSize:9, color:"#555", marginBottom:28 }}>Campaign: CERT-2026-Q2  ·  Source: {filename}<br/>Submitted: {new Date().toLocaleString()}</p>
+              <div style={{ display:"flex", justifyContent:"center", gap:24, marginBottom:32 }}>
+                {[[certified,"#1aff7c","Certified"],[revoked,"#ff6b6b","Revoked"],[escalated,"#ffab5c","Escalated"],[undecided,"#888","Pending"]].map(([v,c,l]) => (
+                  <div key={l} style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:3 }}>
+                    <span style={{ color:c, fontSize:26, fontWeight:700 }}>{v}</span>
+                    <span style={{ fontSize:9, color:"#555" }}>{l}</span>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display:"flex", gap:8, justifyContent:"center", flexWrap:"wrap" }}>
+                <button style={S.btnPrimary(true)} onClick={handleExportPDF} disabled={exporting}>{exporting?"Generating PDF…":"⬇ Export PDF Report"}</button>
+                <button style={{ ...S.btn("#1aff7c","#0a2d1a","#1aff7c55") }} onClick={handleExportJSON}>💾 Save JSON Progress</button>
+                <button style={{ ...S.btn("#888","#0d0d1a","#333") }} onClick={() => { setAccounts(null); setSubmitted(false); setAnimIn(false); }}>↩ Load New Dataset</button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+  
+      /* ── Main review screen ── */
+      return (
+        <div style={S.page}>
+          {toast && <Toast {...toast}/>}
+  
+          {/* Header */}
+          <div style={{ ...S.header, opacity:animIn?1:0, transition:"opacity 0.4s" }}>
+            <div style={S.headerLeft}>
+              <div style={S.logoMark}>⬡</div>
+              <div>
+                <div style={S.logoText}>SailPoint <span style={S.logoBadge}>IdentityNow</span></div>
+                <div style={S.headerSub}>Service Account Recertification · Q2 2026 · Campaign CERT-2026-Q2</div>
+              </div>
+            </div>
+            <div style={S.headerBtns}>
+              <div style={S.fileBadge}>📄 {filename}</div>
+              {isResume && <div style={S.resumeBadge}>▶ Resumed Session</div>}
+              <div style={S.dueBadge}>⏰ Due: May 31, 2026</div>
+              <button style={S.btn("#ffab5c","#2d1a0a","#ff7c1a55")} onClick={handleExportJSON} title="Save progress as JSON">💾 Save Progress</button>
+              <button style={S.btn("#1aff7c","#0a2d1a","#1aff7c55")} onClick={handleExportPDF} disabled={exporting}>{exporting?"Generating…":"⬇ Export PDF"}</button>
+              <button style={S.btn("#666","#0d0d1a","#333")} onClick={() => { setAccounts(null); setAnimIn(false); }}>↩ New File</button>
+            </div>
+          </div>
+  
+          {/* Progress bar */}
+          <div style={{ ...S.progressSection, opacity:animIn?1:0, transition:"opacity 0.4s ease 0.05s" }}>
+            <div style={S.progressHeader}>
+              <span style={S.progressLabel}>Campaign Progress — {accounts.length.toLocaleString()} accounts loaded</span>
+              <span style={S.progressPct}>{progress}%</span>
+            </div>
+            <div style={S.progressBarBg}><div style={S.progressBarFill}/></div>
+            <div style={S.progressStats}>
+              <span style={{ color:"#555" }}>{undecided.toLocaleString()} pending</span>
+              <span style={{ color:"#1aff7c" }}>{certified.toLocaleString()} certified</span>
+              <span style={{ color:"#ff6b6b" }}>{revoked.toLocaleString()} revoked</span>
+              <span style={{ color:"#ffab5c" }}>{escalated.toLocaleString()} escalated</span>
+            </div>
+          </div>
+  
+          {/* Filters */}
+          <div style={{ ...S.filterRow, opacity:animIn?1:0, transition:"opacity 0.4s ease 0.1s" }}>
+            <input style={S.searchInput} placeholder={`Search ${accounts.length.toLocaleString()} accounts…`} value={search} onChange={e => { setSearch(e.target.value); setPage(0); setSelected(null); }}/>
+            <div style={S.filterGroup}>
+              <span style={S.filterLabel}>RISK</span>
+              {["All","Critical","High","Medium","Low"].map(f => (
+                <button key={f} style={S.filterBtn(filter===f)} onClick={() => { setFilter(f); setPage(0); setSelected(null); }}>{f}</button>
+              ))}
+            </div>
+            <div style={S.filterGroup}>
+              <span style={S.filterLabel}>STATUS</span>
+              {["All","Active","Dormant","Disabled"].map(f => (
+                <button key={f} style={S.filterBtn(statusFilter===f)} onClick={() => { setStatusFilter(f); setPage(0); setSelected(null); }}>{f}</button>
+              ))}
+            </div>
+            <div style={S.filterGroup}>
+              <span style={S.filterLabel}>DECISION</span>
+              {["All","Pending","Certified","Revoked","Escalated"].map(f => (
+                <button key={f} style={S.filterBtn(decisionFilter===f)} onClick={() => { setDecisionFilter(f); setPage(0); setSelected(null); }}>{f}</button>
+              ))}
+            </div>
+            <div style={S.filterGroup}>
+              <span style={S.filterLabel}>BULK ({filtered.length.toLocaleString()})</span>
+              <button style={S.btnCertify} onClick={() => bulkDecide("certify")}>✓ All</button>
+              <button style={S.btnRevoke}  onClick={() => bulkDecide("revoke")}>✗ All</button>
+              <button style={S.btnEscalate} onClick={() => bulkDecide("escalate")}>⚠ All</button>
+              <button style={{ ...S.btn("#888","#0d0d1a","#333"), padding:"3px 9px", fontSize:9 }} onClick={() => bulkDecide(null)}>↺ Clear</button>
+            </div>
+          </div>
+  
+          {/* Row count */}
+          <div style={{ padding:"5px 22px", fontSize:9, color:"#333", background:"#06060f", borderBottom:"1px solid #0d0d1a" }}>
+            {filtered.length.toLocaleString()} results · page {safePage+1}/{totalPages} · {PAGE_SIZE}/page
+          </div>
+  
+          <div style={S.body}>
+            {/* Account list */}
+            <div style={S.accountList}>
+              {paged.length === 0 && (
+                <div style={{ textAlign:"center", color:"#333", padding:60, fontSize:13 }}>No accounts match the current filters.</div>
+              )}
+              {paged.map((account, i) => {
+                const r = SP_rc(account.riskLevel);
+                const isSel = selected === account.id;
+                return (
+                  <div
+                    key={account.id}
+                    style={{ ...S.card(isSel, account.decision), opacity:animIn?1:0, transform:animIn?"none":"translateY(5px)", transition:`opacity 0.3s ease ${Math.min(i*0.015,0.4)}s, transform 0.3s ease ${Math.min(i*0.015,0.4)}s, border-color 0.1s, background 0.1s` }}
+                    onClick={() => setSelected(isSel ? null : account.id)}
+                  >
+                    <div style={S.cardTop}>
+                      <div style={{ ...S.cardLeft, maxWidth:"55%" }}>
+                        <div style={S.riskDot(r.dot)}/>
+                        <div style={{ minWidth:0 }}>
+                          <div style={S.accountName}>{account.accountName}</div>
+                          <div style={S.accountMeta}>{account.displayName} · {account.department}</div>
+                        </div>
+                      </div>
+                      <div style={S.cardRight}>
+                        <span style={S.riskBadge(r)}>{account.riskLevel} {account.riskScore}</span>
+                        <span style={S.statusBadge(SP_STATUS_COLORS[account.status]||"#555")}>● {account.status}</span>
+                        {account.decision && (
+                          <span style={S.decisionBadge(account.decision)}>
+                            {account.decision==="certify"?"✓ Certified":account.decision==="revoke"?"✗ Revoked":"⚠ Escalated"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div style={S.cardMeta}>
+                      <span>{account.id}</span>
+                      <span>Owner: {account.ownerName}</span>
+                      <span>Env: {account.environment}</span>
+                      <span>Login: {account.lastLogin}</span>
+                      <span>Cert: {account.lastCertified}</span>
+                      <span>{account.entitlements.length} ents</span>
+                    </div>
+                    <div style={S.cardActions} onClick={e => e.stopPropagation()}>
+                      <button style={S.btnCertify}  onClick={() => decide(account.id,"certify")}>✓ Certify</button>
+                      <button style={S.btnRevoke}   onClick={() => decide(account.id,"revoke")}>✗ Revoke</button>
+                      <button style={S.btnEscalate} onClick={() => decide(account.id,"escalate")}>⚠ Escalate</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+  
+            {/* Detail panel */}
+            {selectedAcc && (
+              <div style={S.detailPanel}>
+                <div style={S.detailHeader}>
+                  <div style={{ minWidth:0 }}>
+                    <div style={S.detailTitle}>{selectedAcc.accountName}</div>
+                    <div style={S.detailSub}>{selectedAcc.displayName}</div>
+                  </div>
+                  <button style={S.closeBtn} onClick={() => setSelected(null)}>✕</button>
+                </div>
+                <div style={S.detailSection}>
+                  <div style={S.sectionTitle}>Account Details</div>
+                  {[["ID",selectedAcc.id],["Owner",selectedAcc.ownerName],["Email",selectedAcc.owner],["Department",selectedAcc.department],["Environment",selectedAcc.environment],["Status",selectedAcc.status],["Last Login",selectedAcc.lastLogin],["Last Certified",selectedAcc.lastCertified],["Risk Score",`${selectedAcc.riskScore}/100`],["Risk Level",selectedAcc.riskLevel]].map(([k,v]) => (
+                    <div key={k} style={S.detailRow}><span style={S.detailKey}>{k}</span><span style={S.detailVal}>{v}</span></div>
+                  ))}
+                </div>
+                <div style={S.detailSection}>
+                  <div style={S.sectionTitle}>Entitlements ({selectedAcc.entitlements.length})</div>
+                  {selectedAcc.entitlements.map((ent, i) => (
+                    <div key={i} style={S.entRow}>
+                      <div style={{ flex:1, minWidth:0 }}>
+                        <div style={S.entName}>{ent.name}</div>
+                        <div style={S.entMeta}>{ent.type} · {ent.source}</div>
+                      </div>
+                      {ent.privileged && <span style={S.privBadge}>PRIV</span>}
+                    </div>
+                  ))}
+                </div>
+                <div style={S.detailSection}>
+                  <div style={S.sectionTitle}>Certification History</div>
+                  {selectedAcc.certificationHistory.map((h, i) => (
+                    <div key={i} style={S.histRow}>{h}</div>
+                  ))}
+                </div>
+                <div style={{ display:"flex", gap:5, marginTop:"auto", paddingTop:10 }}>
+                  <button style={S.btnCertify}  onClick={() => decide(selectedAcc.id,"certify")}>✓ Certify</button>
+                  <button style={S.btnRevoke}   onClick={() => decide(selectedAcc.id,"revoke")}>✗ Revoke</button>
+                  <button style={S.btnEscalate} onClick={() => decide(selectedAcc.id,"escalate")}>⚠ Escalate</button>
+                </div>
+              </div>
+            )}
+          </div>
+  
+          {/* Pagination */}
+          <div style={S.pagination}>
+            <button style={S.pageBtn(safePage===0)} disabled={safePage===0} onClick={() => { setPage(0); setSelected(null); }}>⟨⟨</button>
+            <button style={S.pageBtn(safePage===0)} disabled={safePage===0} onClick={() => { setPage(p => Math.max(0,p-1)); setSelected(null); }}>⟨</button>
+            <span style={{ flex:1, textAlign:"center" }}>Page {safePage+1} / {totalPages}</span>
+            <button style={S.pageBtn(safePage>=totalPages-1)} disabled={safePage>=totalPages-1} onClick={() => { setPage(p => Math.min(totalPages-1,p+1)); setSelected(null); }}>⟩</button>
+            <button style={S.pageBtn(safePage>=totalPages-1)} disabled={safePage>=totalPages-1} onClick={() => { setPage(totalPages-1); setSelected(null); }}>⟩⟩</button>
+          </div>
+  
+          {/* Submit bar */}
+          <div style={S.submitBar}>
+            <div style={{ fontSize:10 }}>
+              {undecided > 0
+                ? <span style={{ color:"#555" }}>{undecided.toLocaleString()} of {accounts.length.toLocaleString()} still pending</span>
+                : <span style={{ color:"#1aff7c" }}>✓ All {accounts.length.toLocaleString()} accounts reviewed</span>
+              }
+            </div>
+            <div style={{ display:"flex", gap:8 }}>
+              <button style={S.btn("#ffab5c","#2d1a0a","#ff7c1a55")} onClick={handleExportJSON}>💾 Save JSON</button>
+              <button style={S.btn("#1aff7c","#0a2d1a","#1aff7c55")} onClick={handleExportPDF} disabled={exporting}>{exporting?"Generating…":"⬇ PDF"}</button>
+              <button style={S.btnPrimary(undecided===0)} disabled={undecided>0} onClick={() => setSubmitted(true)}>Submit Campaign →</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+
+  /* ─── OKTA ENGINE ────────────────────────────────────────── */
+  /* Okta colour helpers */
+  const OK_BLUE    = "#00c2e0";
+  const OK_DARK    = "#003d66";
+  const OK_BG      = "#05080f";
+  const OK_SURFACE = "#080c18";
+  const OK_SURFACE2= "#0a1020";
+  const OK_BORDER  = "#1a2240";
+  const OK_TEXT    = "#d0daf0";
+  const OK_MUTED   = "#3a4a6a";
+
+  const OK_RISK_COLORS = {
+    CRITICAL: { bg:"#2a0810", border:"#e83060", text:"#ff6090", dot:"#e83060" },
+    HIGH:     { bg:"#2a1808", border:"#e07020", text:"#f0a060", dot:"#e07020" },
+    MEDIUM:   { bg:"#2a2408", border:"#d0b020", text:"#e8d060", dot:"#d0b020" },
+    LOW:      { bg:"#082a18", border:"#20d080", text:"#60f0b0", dot:"#20d080" },
+    Unknown:  { bg:"#1a2240", border:"#3a4a6a", text:"#6070a0", dot:"#3a4a6a" },
+  };
+  const OK_STATUS_COLORS = {
+    ACTIVE:"#20d080", PROVISIONED:"#00c2e0", STAGED:"#6080d0",
+    SUSPENDED:"#e07020", DEPROVISIONED:"#e83060", LOCKED_OUT:"#e07020",
+    PASSWORD_EXPIRED:"#d0b020", RECOVERY:"#a060e0", Unknown:"#3a4a6a",
+  };
+  const OK_rc = (l) => OK_RISK_COLORS[l]  || OK_RISK_COLORS.Unknown;
+  const OK_sc = (s) => OK_STATUS_COLORS[s] || OK_STATUS_COLORS.Unknown;
+
+  function OK_parseCSV(text) {
+      const result = Papa.parse(text.trim(), { header: true, skipEmptyLines: true });
+      const fatalErrors = result.errors.filter(e => e.type !== "Delimiter" && e.code !== "TooFewFields" && e.code !== "TooManyFields");
+      if (result.data.length === 0) throw new Error(fatalErrors[0]?.message || "No data parsed.");
+      return result.data.map((row, i) => {
+        const certHistory = (row.certification_history || "").split(";;").filter(Boolean).map(h => {
+          const parts = h.split("|");
+          return { date: parts[0]||"", status: parts[1]||"", reviewer: parts[2]||"" };
+        });
+        return {
+          _idx: i,
+          id: row.user_id || `okta-${String(i+1).padStart(5,"0")}`,
+          login: row.login || "",
+          email: row.email || "",
+          firstName: row.first_name || "",
+          lastName: row.last_name || "",
+          displayName: row.display_name || "",
+          userType: row.user_type || "Employee",
+          status: row.status || "Unknown",
+          created: row.created || "",
+          lastLogin: row.last_login || "",
+          passwordChanged: row.password_changed || "",
+          mfaEnrolled: row.mfa_enrolled || "N",
+          department: row.department || "",
+          title: row.title || "",
+          managerEmail: row.manager_email || "",
+          costCenter: row.cost_center || "",
+          employeeId: row.employee_id || "",
+          location: row.location || "",
+          appId: row.app_id || "",
+          appName: row.app_name || "",
+          appLabel: row.app_label || "",
+          appStatus: row.app_status || "",
+          assignmentType: row.assignment_type || "",
+          assignedViaGroup: row.assigned_via_group || "",
+          appRoles: row.app_roles || "",
+          profileAttributes: row.profile_attributes || "",
+          assignmentDate: row.assignment_date || "",
+          riskLevel: row.risk_level || "Unknown",
+          riskScore: parseInt(row.risk_score) || 0,
+          isPrivileged: row.is_privileged || "N",
+          lastCertified: row.last_certified || "",
+          certificationHistory: certHistory,
+          daysSinceLogin: parseInt(row.days_since_login) || 0,
+          decision: null,
+        };
+      });
+    }
+  
+    /* ── JSON save/load ── */
+    
+  function OK_exportProgressJSON(accounts, filename) {
+      const blob = new Blob([JSON.stringify({ _version:SAVE_VERSION, _savedAt:new Date().toISOString(), _source:filename, accounts }, null, 2)], { type:"application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `Okta_Progress_${filename.replace(/\.[^.]+$/,"")}_${Date.now()}.json`;
+      a.click(); URL.revokeObjectURL(url);
+    }
+
+  function OK_parseProgressJSON(text) {
+      const p = JSON.parse(text);
+      if (!p.accounts || !Array.isArray(p.accounts)) throw new Error("Invalid progress file.");
+      const valid = new Set(["certify","revoke","escalate",null]);
+      p.accounts.forEach((a,i) => { if (!valid.has(a.decision)) throw new Error(`Row ${i}: invalid decision "${a.decision}"`); });
+      return { accounts: p.accounts, filename: p._source || "progress.json" };
+    }
+  
+    /* ── PDF helpers ── */
+
+  function OK_decisionText(d)  { return d==="certify"?"CERTIFIED":d==="revoke"?"REVOKED":d==="escalate"?"ESCALATED":"PENDING"; }
+
+  function OK_decisionRGB(d)   { return d==="certify"?[32,208,128]:d==="revoke"?[232,48,96]:d==="escalate"?[224,112,32]:[80,100,140]; }
+
+  function OK_riskRGB(l) { return l==="CRITICAL"?[232,48,96]:l==="HIGH"?[224,112,32]:l==="MEDIUM"?[208,176,32]:[32,208,128]; }
+
+  function OK_fillBg(doc) { doc.setFillColor(5,8,15); doc.rect(0,0,297,210,"F"); }
+
+  function OK_exportPDF(accounts, filename, onDone) {
+    try {
+      const now       = new Date().toLocaleString();
+      const certified = accounts.filter(a => a.decision === 'certify');
+      const revoked   = accounts.filter(a => a.decision === 'revoke');
+      const escalated = accounts.filter(a => a.decision === 'escalate');
+      const pending   = accounts.filter(a => !a.decision);
+      const pct       = accounts.length
+        ? Math.round(accounts.filter(a=>a.decision).length / accounts.length * 100) + '%'
+        : '0%';
+
+      /* ── pdfmake report engine — white bg, black text ── */
+      const FONT  = 'Roboto';
+      const riskColor = (l) =>
+        l==='Critical'||l==='CRITICAL' ? '#b41e1e' :
+        l==='High'    ||l==='HIGH'     ? '#b46400' :
+        l==='Medium'  ||l==='MEDIUM'   ? '#7a6e00' : '#1a7a3c';
+
+      /* Standard table layout — white/light-gray rows, grey borders */
+      const stdLayout = (headerColor) => ({
+        fillColor: (ri) => ri === 0 ? headerColor : (ri % 2 === 0 ? '#ffffff' : '#f4f4f4'),
+        hLineWidth: () => 0.5,
+        vLineWidth: () => 0.5,
+        hLineColor: () => '#cccccc',
+        vLineColor: () => '#cccccc',
+        paddingLeft:   () => 4,
+        paddingRight:  () => 4,
+        paddingTop:    () => 3,
+        paddingBottom: () => 3,
+      });
+
+      /* Build a header cell */
+      const hdr = (text) => ({ text, color: '#ffffff', fontSize: 6.5, bold: true });
+
+      /* Build a data cell — black text, optional colour override */
+      const cell = (text, opts) => ({
+        text: String(text ?? ''),
+        fontSize: 6.5,
+        color: '#000000',
+        ...opts
+      });
+
+      /* Risk cell — coloured text */
+      const riskCell = (lvl) => cell(lvl, { color: riskColor(lvl), bold: true });
+
+      /* Cover stat box row */
+      const statRow = (pairs, accent) => ({
+        columns: pairs.map(([label, val]) => ({
+          stack: [
+            { text: String(val), fontSize: 18, bold: true, color: accent, alignment: 'center' },
+            { text: label, fontSize: 7, color: '#555555', alignment: 'center' },
+          ],
+          width: '*',
+          margin: [4, 0, 4, 0],
+        })),
+        columnGap: 8,
+        margin: [0, 8, 0, 0],
+      });
+
+      /* Section divider heading used between action groups */
+      const sectionHeading = (title, sub, color) => ([
+        { canvas: [{ type:'rect', x:0, y:0, w:769, h:18, color }] },
+        {
+          columns: [
+            { text: title, color:'#ffffff', fontSize:11, bold:true, margin:[0,-16,0,0] },
+            { text: sub,   color:'#dddddd', fontSize:7,            margin:[0,-12,0,0], alignment:'right' },
+          ],
+          margin:[0,0,0,6],
+          columnGap: 10,
+        },
+      ]);
+
+      const OK_TEAL = '#007888';
+      const content = [];
+
+      /* ── Cover ── */
+      content.push(
+        { canvas:[{ type:'rect', x:0,y:0, w:769, h:28, color: OK_TEAL }] },
+        {
+          columns:[
+            { stack:[
+                { text:'OKTA IDENTITY GOVERNANCE', fontSize:8, color:'#aaeef8', margin:[0,-28,0,0] },
+                { text:'Access Recertification Report', fontSize:14, bold:true, color:'#ffffff' },
+              ], width:'*'
+            },
+          ],
+          margin:[0,0,0,4],
+        },
+        { text:'Campaign: OKTA-CERT-2026-Q2  |  Generated: '+now+'  |  Source: '+filename,
+          fontSize:7, color:'#666666', margin:[0,4,0,4] },
+        { canvas:[{type:'line',x1:0,y1:0,x2:769,y2:0,lineWidth:0.5,lineColor:'#cccccc'}], margin:[0,0,0,8] },
+
+        statRow([
+          ['Total',     accounts.length],
+          ['Certified', certified.length],
+          ['Revoked',   revoked.length],
+          ['Escalated', escalated.length],
+          ['Pending',   pending.length],
+          ['Complete',  pct],
+        ], OK_TEAL),
+
+        /* Risk */
+        { canvas:[{type:'line',x1:0,y1:0,x2:769,y2:0,lineWidth:0.5,lineColor:'#cccccc'}], margin:[0,10,0,4] },
+        { text:'Risk Distribution', fontSize:9, bold:true, color:OK_TEAL, margin:[0,0,0,4] },
+        { columns: (() => {
+            const rd={CRITICAL:0,HIGH:0,MEDIUM:0,LOW:0};
+            accounts.forEach(a=>{ if(a.riskLevel in rd) rd[a.riskLevel]++; });
+            return Object.entries(rd).map(([lvl,cnt])=>({
+              stack:[
+                {text:String(cnt), fontSize:16, bold:true, color:riskColor(lvl), alignment:'center'},
+                {text:lvl, fontSize:7, color:'#555555', alignment:'center'},
+              ], width:'*', margin:[4,0,4,0],
+            }));
+          })(), columnGap:8, margin:[0,0,0,8] },
+
+        /* Security indicators */
+        { canvas:[{type:'line',x1:0,y1:0,x2:769,y2:0,lineWidth:0.5,lineColor:'#cccccc'}], margin:[0,0,0,4] },
+        { text:'Identity Risk Indicators', fontSize:9, bold:true, color:OK_TEAL, margin:[0,0,0,4] },
+        { columns:[
+            {text:'Privileged without MFA: '+accounts.filter(a=>a.isPrivileged==='Y'&&a.mfaEnrolled==='N').length, fontSize:8, color:'#b41e1e', width:'auto'},
+            {text:'Stale access (180+ days): '+accounts.filter(a=>a.daysSinceLogin>180).length, fontSize:8, color:'#b46400', width:'auto'},
+            {text:'Non-active users: '+accounts.filter(a=>a.status!=='ACTIVE').length, fontSize:8, color:'#666666', width:'auto'},
+          ], columnGap:20, margin:[0,0,0,8] },
+
+        /* Progress */
+        { text:'Campaign Progress', fontSize:9, bold:true, color:OK_TEAL, margin:[0,0,0,4] },
+        { columns:[
+            ...[['Certified',certified.length,'#1a7a3c'],['Revoked',revoked.length,'#b41e1e'],['Escalated',escalated.length,'#b46400'],['Pending',pending.length,'#777777']].map(([l,n,c])=>({
+              stack:[
+                {text:String(n), fontSize:13, bold:true, color:c, alignment:'center'},
+                {text:l, fontSize:7, color:'#555555', alignment:'center'},
+              ], width:'*', margin:[4,0,4,0],
+            })),
+          ], columnGap:8 },
+        { text:' ', margin:[0,4,0,0] },
+      );
+
+      /* ── Certified ── */
+      if (certified.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        content.push(...sectionHeading(
+          'Certified  ('+certified.length+')',
+          pct+' complete  |  Access confirmed', '#1a7a3c'));
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['*','*',50,'*',60,60,50,'*',40,30,40],
+            body:[
+              ['User','Login','Type','Dept','App','Risk','Role','Via Group','Status','Days','Last Login'].map(hdr),
+              ...certified.map(a=>[
+                cell(a.displayName), cell(a.login), cell(a.userType), cell(a.department),
+                cell(a.appLabel), riskCell(a.riskLevel), cell(a.appRoles),
+                cell(a.assignedViaGroup), cell(a.status), cell(a.daysSinceLogin), cell(a.lastLogin),
+              ]),
+            ],
+          },
+          layout: stdLayout('#1a7a3c'),
+        });
+      }
+
+      /* ── Revoked ── */
+      if (revoked.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        content.push(...sectionHeading('Revoked  ('+revoked.length+')', 'Access removed', '#b41e1e'));
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['*','*',50,'*',60,60,50,30,30,40,30,40],
+            body:[
+              ['User','Login','Type','Dept','App','Risk','Role','Priv','MFA','Status','Days','Last Login'].map(hdr),
+              ...revoked.map(a=>[
+                cell(a.displayName), cell(a.login), cell(a.userType), cell(a.department),
+                cell(a.appLabel), riskCell(a.riskLevel), cell(a.appRoles),
+                cell(a.isPrivileged), cell(a.mfaEnrolled), cell(a.status),
+                cell(a.daysSinceLogin), cell(a.lastLogin),
+              ]),
+            ],
+          },
+          layout: stdLayout('#b41e1e'),
+        });
+      }
+
+      /* ── Escalated ── */
+      if (escalated.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        const reasons={};
+        escalated.forEach(a=>{
+          const r=a.isPrivileged==='Y'&&a.mfaEnrolled==='N'?'Privileged + no MFA':a.isPrivileged==='Y'?'Privileged access':a.daysSinceLogin>180?'Stale (180+ days)':a.userType==='Contractor'?'Contractor review':a.status!=='ACTIVE'?'Non-active user':'Manual review';
+          reasons[r]=(reasons[r]||0)+1;
+        });
+        content.push(...sectionHeading('Escalated  ('+escalated.length+')', 'Requires further review', '#b46400'));
+        content.push({
+          columns: Object.entries(reasons).map(([r,n])=>({text:r+': '+n, fontSize:7, color:'#b46400', width:'auto'})),
+          columnGap:16, margin:[0,0,0,6],
+        });
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['*','*','*',60,60,50,40,30,30,30,'*'],
+            body:[
+              ['User','Login','Dept','App','Risk','Role','Status','MFA','Days','Priv','Reason'].map(hdr),
+              ...escalated.map(a=>{
+                const r=a.isPrivileged==='Y'&&a.mfaEnrolled==='N'?'Priv+no MFA':a.isPrivileged==='Y'?'Privileged':a.daysSinceLogin>180?'Stale 180d+':a.userType==='Contractor'?'Contractor':a.status!=='ACTIVE'?a.status:'Manual review';
+                return[
+                  cell(a.displayName), cell(a.login), cell(a.department),
+                  cell(a.appLabel), riskCell(a.riskLevel), cell(a.appRoles),
+                  cell(a.status), cell(a.mfaEnrolled), cell(a.daysSinceLogin),
+                  cell(a.isPrivileged), cell(r),
+                ];
+              }),
+            ],
+          },
+          layout: stdLayout('#b46400'),
+        });
+      }
+
+      /* ── Pending ── */
+      if (pending.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        content.push(...sectionHeading('Pending  ('+pending.length+')', 'No decision recorded', '#666666'));
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['*','*',50,'*',60,60,50,40,30,30,40],
+            body:[
+              ['User','Login','Type','Dept','App','Risk','Role','Status','MFA','Days','Last Login'].map(hdr),
+              ...pending.map(a=>[
+                cell(a.displayName), cell(a.login), cell(a.userType), cell(a.department),
+                cell(a.appLabel), riskCell(a.riskLevel), cell(a.appRoles),
+                cell(a.status), cell(a.mfaEnrolled), cell(a.daysSinceLogin), cell(a.lastLogin),
+              ]),
+            ],
+          },
+          layout: stdLayout('#666666'),
+        });
+      }
+
+      /* ── Privileged without MFA ── */
+      const flagged = accounts.filter(a=>a.isPrivileged==='Y'&&a.mfaEnrolled==='N');
+      if (flagged.length > 0) {
+        content.push({ text:'', pageBreak:'before' });
+        content.push(...sectionHeading(
+          'Security Finding: Privileged Without MFA  ('+flagged.length+')',
+          'Immediate attention required', '#b41e1e'));
+        content.push({
+          table:{
+            headerRows:1,
+            widths:['*','*','*','*',60,60,40,30,50],
+            body:[
+              ['User','Login','Dept','Title','App','Risk','Status','Days','Decision'].map(hdr),
+              ...flagged.map(a=>[
+                cell(a.displayName), cell(a.login), cell(a.department), cell(a.title),
+                cell(a.appLabel), riskCell(a.riskLevel), cell(a.status), cell(a.daysSinceLogin),
+                cell(a.decision==='certify'?'CERTIFIED':a.decision==='revoke'?'REVOKED':a.decision==='escalate'?'ESCALATED':'PENDING',
+                  {color: a.decision==='certify'?'#1a7a3c':a.decision==='revoke'?'#b41e1e':a.decision==='escalate'?'#b46400':'#777777', bold:true}),
+              ]),
+            ],
+          },
+          layout: stdLayout('#b41e1e'),
+        });
+      }
+
+      const docDef = {
+        pageSize:'A4', pageOrientation:'landscape',
+        pageMargins:[14,14,14,20],
+        content,
+        defaultStyle:{ font:'Roboto', fontSize:7, color:'#000000' },
+        footer:(page,pages)=>({
+          columns:[
+            {text:'CONFIDENTIAL  |  Okta Access Recertification Report  |  '+now, fontSize:6.5, color:'#999999', margin:[14,0,14,0]},
+            {text:'Page '+page+' of '+pages, fontSize:6.5, color:'#999999', alignment:'right', margin:[0,0,14,0]},
+          ],
+        }),
+      };
+      pdfMake.createPdf(docDef).download('Okta_Recertification_'+filename.replace(/\.[^.]+$/,'')+'_'+Date.now()+'.pdf');
+      onDone(null);
+    } catch(err){ console.error('OK PDF error:',err); onDone(err); }
+  }
+  
+    /* ── Toast ── */
+
+  function OK_UploadScreen({onLoad}) {
+      const [dragging,setDragging]=useState(false);
+      const [error,setError]=useState("");
+      const [mode,setMode]=useState("csv");
+      const csvRef=useRef(); const jsonRef=useRef();
+  
+      const handleCSV=(file)=>{
+        if(!file) return;
+        if(!file.name.toLowerCase().endsWith(".csv")){setError("Please select a .csv file.");return;}
+        setError("");
+        const r=new FileReader();
+        r.onload=(e)=>{
+          try{
+            const accounts=OK_parseCSV(e.target.result);
+            if(!accounts.length) throw new Error("No rows found.");
+            onLoad(accounts,file.name,false);
+          }catch(err){setError(`CSV error: ${err.message}`);}
+        };
+        r.readAsText(file);
+      };
+      const handleJSON=(file)=>{
+        if(!file) return;
+        if(!file.name.toLowerCase().endsWith(".json")){setError("Please select a .json file.");return;}
+        setError("");
+        const r=new FileReader();
+        r.onload=(e)=>{
+          try{
+            const {accounts,filename}=OK_parseProgressJSON(e.target.result);
+            if(!accounts.length) throw new Error("No accounts in file.");
+            onLoad(accounts,filename,true);
+          }catch(err){setError(`JSON error: ${err.message}`);}
+        };
+        r.readAsText(file);
+      };
+      const onDrop=(e)=>{ e.preventDefault(); setDragging(false); const f=e.dataTransfer.files[0]; if(!f) return; f.name.toLowerCase().endsWith(".json")?handleJSON(f):handleCSV(f); };
+  
+      const S={
+        page:{minHeight:"100vh",background:OK_BG,color:OK_TEXT,fontFamily:"'IBM Plex Mono','Courier New',monospace",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:40},
+        logo:{textAlign:"center",marginBottom:44},
+        logoIcon:{fontSize:14,color:OK_BLUE,letterSpacing:3,fontWeight:700,marginBottom:8},
+        logoTitle:{fontSize:22,fontWeight:700,letterSpacing:1,color:OK_TEXT},
+        logoSub:{fontSize:11,color:OK_MUTED,marginTop:5},
+        tabs:{display:"flex",gap:0,marginBottom:20,border:`1px solid ${OK_BORDER}`,borderRadius:6,overflow:"hidden"},
+        tab:(active)=>({background:active?OK_DARK:OK_SURFACE,border:"none",borderRight:`1px solid ${OK_BORDER}`,color:active?OK_BLUE:OK_MUTED,padding:"9px 22px",fontSize:11,cursor:"pointer",fontFamily:"'IBM Plex Mono',monospace",fontWeight:active?700:400}),
+        dsGrid:{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:12},
+        dsCard:{background:OK_SURFACE,border:`1px solid ${OK_BORDER}`,borderRadius:8,padding:"14px 16px"},
+      };
+  
+      return (
+        <div style={S.page}>
+          <div style={S.logo}>
+            <div style={S.logoIcon}>◈ OKTA</div>
+            <div style={S.logoTitle}>Identity Governance</div>
+            <div style={{fontSize:13,color:OK_BLUE,fontWeight:700,marginTop:4}}>Access Recertification</div>
+            <div style={S.logoSub}>Campaign: OKTA-CERT-2026-Q2  ·  Reviewer Portal</div>
+          </div>
+  
+          <div style={S.tabs}>
+            {[["csv","📄 Load CSV"],["json","💾 Resume Session"]].map(([m,label])=>(
+              <button key={m} style={S.tab(mode===m)} onClick={()=>setMode(m)}>{label}</button>
+            ))}
+          </div>
+  
+          <div
+            className={`drop-zone${dragging?" drag-over":""}`}
+            style={{width:"100%",maxWidth:540}}
+            onClick={()=>mode==="csv"?csvRef.current.click():jsonRef.current.click()}
+            onDragOver={(e)=>{e.preventDefault();setDragging(true);}}
+            onDragLeave={()=>setDragging(false)}
+            onDrop={onDrop}
+          >
+            <div style={{fontSize:40,marginBottom:14}}>{mode==="csv"?"📂":"💾"}</div>
+            {mode==="csv"?(
+              <>
+                <div style={{fontSize:14,color:"#c0cce0",marginBottom:8}}>Drop an Okta CSV export, or click to browse</div>
+                <div style={{fontSize:9,color:OK_MUTED,lineHeight:1.7}}>
+                  Required: user_id · login · display_name · user_type · status · department · title<br/>
+                  app_id · app_name · app_label · app_roles · assignment_type · assigned_via_group<br/>
+                  risk_level · risk_score · is_privileged · mfa_enrolled · days_since_login · last_login
+                </div>
+              </>
+            ):(
+              <>
+                <div style={{fontSize:14,color:"#c0cce0",marginBottom:8}}>Drop a JSON progress file to resume</div>
+                <div style={{fontSize:10,color:OK_MUTED}}>Restore all decisions from a previous session</div>
+              </>
+            )}
+            <input ref={csvRef}  type="file" accept=".csv"  onChange={e=>handleCSV(e.target.files[0])}/>
+            <input ref={jsonRef} type="file" accept=".json" onChange={e=>handleJSON(e.target.files[0])}/>
+          </div>
+  
+          {error&&<div style={{marginTop:14,color:"#e83060",fontSize:11}}>⚠ {error}</div>}
+  
+        </div>
+      );
+    }
+  
+    /* ── Main App ── */
+
+  function OktaApp() {
+      const [accounts,     setAccounts]     = useState(null);
+      const [filename,     setFilename]     = useState("");
+      const [isResume,     setIsResume]     = useState(false);
+      const [selected,     setSelected]     = useState(null);
+      const [filter,       setFilter]       = useState("All");
+      const [statusFilter, setStatusFilter] = useState("All");
+      const [decisionFilter,setDecisionFilter]=useState("All");
+      const [userTypeFilter,setUserTypeFilter]=useState("All");
+      const [search,       setSearch]       = useState("");
+      const [page,         setPage]         = useState(0);
+      const [submitted,    setSubmitted]    = useState(false);
+      const [exporting,    setExporting]    = useState(false);
+      const [toast,        setToast]        = useState(null);
+      const [animIn,       setAnimIn]       = useState(false);
+      const PAGE_SIZE = 50;
+  
+      useEffect(()=>{ if(accounts) setTimeout(()=>setAnimIn(true),50); },[accounts]);
+  
+      const showToast = useCallback((msg,type="info",dur=3000)=>{
+        setToast({message:msg,type}); setTimeout(()=>setToast(null),dur);
+      },[]);
+  
+      const decide = useCallback((id,decision)=>
+        setAccounts(prev=>prev.map(a=>a.id===id?{...a,decision}:a)),[]);
+  
+      const handleLoad = useCallback((rows,fname,resume)=>{
+        setAccounts(rows); setFilename(fname); setIsResume(resume);
+        setSubmitted(false); setSelected(null); setPage(0);
+        setFilter("All"); setStatusFilter("All"); setDecisionFilter("All");
+        setUserTypeFilter("All"); setSearch(""); setAnimIn(false);
+      },[]);
+  
+      const handleExportPDF = useCallback(()=>{
+        if(exporting) return; setExporting(true);
+        setTimeout(()=>{ OK_exportPDF(accounts,filename,(err)=>{ setExporting(false); err?showToast(`PDF failed: ${err.message}`,"error",5000):showToast("PDF exported","success"); }); },80);
+      },[accounts,filename,exporting,showToast]);
+  
+      const handleExportJSON = useCallback(()=>{
+        try{ OK_exportProgressJSON(accounts,filename); showToast("Progress saved","success"); }
+        catch(err){ showToast(`Save failed: ${err.message}`,"error"); }
+      },[accounts,filename,showToast]);
+  
+      // bulkDecide MUST be before early return (Rules of Hooks)
+      const bulkDecide = useCallback((decision)=>{
+        if(!accounts) return;
+        setAccounts(prev=>{
+          const ids=new Set(prev.filter(a=>{
+            if(filter!=="All"&&a.riskLevel!==filter) return false;
+            if(statusFilter!=="All"&&a.status!==statusFilter) return false;
+            if(userTypeFilter!=="All"&&a.userType!==userTypeFilter) return false;
+            if(decisionFilter==="Pending"   &&a.decision!==null) return false;
+            if(decisionFilter==="Certified" &&a.decision!=="certify") return false;
+            if(decisionFilter==="Revoked"   &&a.decision!=="revoke") return false;
+            if(decisionFilter==="Escalated" &&a.decision!=="escalate") return false;
+            if(search){ const q=search.toLowerCase(); return a.login.toLowerCase().includes(q)||a.displayName.toLowerCase().includes(q)||a.department.toLowerCase().includes(q)||a.appLabel.toLowerCase().includes(q)||a.appRoles.toLowerCase().includes(q)||a.id.toLowerCase().includes(q); }
+            return true;
+          }).map(a=>a.id));
+          return prev.map(a=>ids.has(a.id)?{...a,decision}:a);
+        });
+        setPage(0);
+      },[accounts,filter,statusFilter,userTypeFilter,decisionFilter,search]);
+  
+      if(!accounts) return <OK_UploadScreen onLoad={handleLoad}/>;
+  
+      const filtered = accounts.filter(a=>{
+        if(filter!=="All"&&a.riskLevel!==filter) return false;
+        if(statusFilter!=="All"&&a.status!==statusFilter) return false;
+        if(userTypeFilter!=="All"&&a.userType!==userTypeFilter) return false;
+        if(decisionFilter==="Pending"   &&a.decision!==null) return false;
+        if(decisionFilter==="Certified" &&a.decision!=="certify") return false;
+        if(decisionFilter==="Revoked"   &&a.decision!=="revoke") return false;
+        if(decisionFilter==="Escalated" &&a.decision!=="escalate") return false;
+        if(search){ const q=search.toLowerCase(); return a.login.toLowerCase().includes(q)||a.displayName.toLowerCase().includes(q)||a.department.toLowerCase().includes(q)||a.appLabel.toLowerCase().includes(q)||a.appRoles.toLowerCase().includes(q)||a.id.toLowerCase().includes(q); }
+        return true;
+      });
+  
+      const totalPages = Math.max(1,Math.ceil(filtered.length/PAGE_SIZE));
+      const safePage   = Math.min(page,totalPages-1);
+      const paged      = filtered.slice(safePage*PAGE_SIZE,(safePage+1)*PAGE_SIZE);
+  
+      const undecided  = accounts.filter(a=>!a.decision).length;
+      const certified  = accounts.filter(a=>a.decision==="certify").length;
+      const revoked    = accounts.filter(a=>a.decision==="revoke").length;
+      const escalated  = accounts.filter(a=>a.decision==="escalate").length;
+      const progress   = Math.round(((accounts.length-undecided)/accounts.length)*100);
+      const selectedAcc= accounts.find(a=>a.id===selected);
+  
+      // Security indicators
+      const privNoMFA  = accounts.filter(a=>a.isPrivileged==="Y"&&a.mfaEnrolled==="N").length;
+      const staleAccess= accounts.filter(a=>a.daysSinceLogin>180).length;
+  
+      const S = {
+        page:{height:"100vh",overflow:"hidden",background:OK_BG,color:OK_TEXT,fontFamily:"'IBM Plex Mono','Courier New',monospace",display:"flex",flexDirection:"column"},
+        hdr:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 20px 10px",borderBottom:`1px solid ${OK_BORDER}`,background:OK_SURFACE,flexWrap:"wrap",gap:8},
+        hdrL:{display:"flex",alignItems:"center",gap:12},
+        logoMark:{fontSize:12,color:OK_BLUE,fontWeight:700,letterSpacing:2},
+        logoTitle:{fontSize:13,fontWeight:700,letterSpacing:0.5},
+        logoBadge:{background:OK_DARK,color:OK_BLUE,fontSize:9,padding:"2px 7px",borderRadius:3,marginLeft:6},
+        hdrSub:{fontSize:9,color:OK_MUTED,marginTop:2},
+        hdrR:{display:"flex",alignItems:"center",gap:7,flexWrap:"wrap"},
+        badge:(col,bg,border)=>({fontSize:9,color:col,background:bg,border:`1px solid ${border}`,padding:"3px 9px",borderRadius:4}),
+        btn:(col,bg,border)=>({background:bg,border:`1px solid ${border}`,color:col,padding:"5px 13px",borderRadius:4,fontSize:9,cursor:"pointer",fontFamily:"'IBM Plex Mono',monospace",fontWeight:600}),
+        // Security indicators bar
+        secBar:{display:"flex",gap:16,padding:"7px 20px",background:"#060910",borderBottom:`1px solid ${OK_BORDER}`,fontSize:9,flexWrap:"wrap"},
+        // Progress
+        progSection:{padding:"9px 20px",borderBottom:`1px solid ${OK_BORDER}`,background:OK_SURFACE,flexShrink:0},
+        progHeader:{display:"flex",justifyContent:"space-between",marginBottom:4},
+        progLabel:{fontSize:9,color:OK_MUTED,letterSpacing:1,textTransform:"uppercase"},
+        progPct:{fontSize:11,color:OK_BLUE,fontWeight:700},
+        progBarBg:{height:3,background:"#0d1428",borderRadius:2,overflow:"hidden"},
+        progBarFill:{height:"100%",background:`linear-gradient(90deg,#20d080,${OK_BLUE})`,borderRadius:2,transition:"width 0.5s ease",width:`${progress}%`},
+        progStats:{display:"flex",gap:16,marginTop:5,fontSize:9,flexWrap:"wrap"},
+        // Filters
+        filterRow:{display:"flex",alignItems:"center",gap:7,padding:"8px 20px",borderBottom:`1px solid ${OK_BORDER}`,flexWrap:"wrap",flexShrink:0},
+        searchInput:{flex:1,minWidth:140,background:"#0a0e1c",border:`1px solid ${OK_BORDER}`,color:OK_TEXT,padding:"5px 9px",borderRadius:4,fontSize:10,fontFamily:"'IBM Plex Mono',monospace",outline:"none"},
+        fg:{display:"flex",gap:3,alignItems:"center",flexWrap:"wrap"},
+        flabel:{fontSize:8,color:OK_MUTED,marginRight:2},
+        fb:(active)=>({background:active?OK_DARK:"#0a0e1c",border:`1px solid ${active?OK_BLUE:OK_BORDER}`,color:active?OK_BLUE:OK_MUTED,padding:"3px 8px",borderRadius:4,fontSize:8,cursor:"pointer",fontFamily:"'IBM Plex Mono',monospace"}),
+        body:{display:"flex",flex:1,overflow:"hidden",minHeight:0},
+        list:{flex:1,overflowY:"auto",padding:"10px 20px",display:"flex",flexDirection:"column",gap:7},
+        card:(sel,dec)=>({border:`1px solid ${sel?OK_BLUE:dec==="certify"?"#20d08044":dec==="revoke"?"#e8306044":dec==="escalate"?"#e0702044":OK_BORDER}`,borderRadius:7,padding:"10px 12px",background:sel?"#050e1a":OK_SURFACE,cursor:"pointer",transition:"border-color 0.1s,background 0.1s"}),
+        cardTop:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:5},
+        cardL:{display:"flex",alignItems:"center",gap:8,minWidth:0},
+        dot:(c)=>({width:7,height:7,borderRadius:"50%",background:c,flexShrink:0,marginTop:3}),
+        userName:{fontSize:12,fontWeight:700,color:OK_TEXT,letterSpacing:0.2},
+        userMeta:{fontSize:9,color:OK_MUTED,marginTop:1},
+        cardR:{display:"flex",alignItems:"center",gap:5,flexWrap:"wrap",justifyContent:"flex-end",flexShrink:0,marginLeft:8},
+        riskBadge:(r)=>({fontSize:8,fontWeight:700,padding:"2px 6px",borderRadius:3,border:`1px solid ${r.border}`,background:r.bg,color:r.text,letterSpacing:1,whiteSpace:"nowrap"}),
+        statBadge:(c)=>({fontSize:8,color:c,letterSpacing:0.3,whiteSpace:"nowrap"}),
+        decBadge:(d)=>({fontSize:8,padding:"2px 6px",borderRadius:3,fontWeight:700,background:d==="certify"?"#082018":d==="revoke"?"#200810":"#201008",color:d==="certify"?"#20d080":d==="revoke"?"#e83060":"#e07020",whiteSpace:"nowrap"}),
+        privBadge:{fontSize:7,color:"#e83060",background:"#200810",border:"1px solid #e8306044",padding:"1px 5px",borderRadius:3,letterSpacing:1,whiteSpace:"nowrap"},
+        noMFABadge:{fontSize:7,color:"#d0b020",background:"#201808",border:"1px solid #d0b02044",padding:"1px 5px",borderRadius:3,letterSpacing:1,whiteSpace:"nowrap"},
+        cardMeta:{display:"flex",gap:12,fontSize:8,color:OK_MUTED,flexWrap:"wrap",marginBottom:7},
+        cardActs:{display:"flex",gap:5},
+        btnC:{background:"#082018",border:"1px solid #20d08055",color:"#20d080",padding:"3px 9px",borderRadius:4,fontSize:9,cursor:"pointer",fontFamily:"'IBM Plex Mono',monospace"},
+        btnR:{background:"#200810",border:"1px solid #e8306055",color:"#e83060",padding:"3px 9px",borderRadius:4,fontSize:9,cursor:"pointer",fontFamily:"'IBM Plex Mono',monospace"},
+        btnE:{background:"#201008",border:"1px solid #e0702055",color:"#e07020",padding:"3px 9px",borderRadius:4,fontSize:9,cursor:"pointer",fontFamily:"'IBM Plex Mono',monospace"},
+        pagination:{display:"flex",alignItems:"center",gap:5,padding:"7px 20px",borderTop:`1px solid ${OK_BORDER}`,background:OK_SURFACE,fontSize:9,color:OK_MUTED,flexShrink:0},
+        pgBtn:(dis)=>({background:"#0a0e1c",border:`1px solid ${OK_BORDER}`,color:dis?"#1a2240":OK_MUTED,padding:"3px 9px",borderRadius:4,cursor:dis?"not-allowed":"pointer",fontSize:9,fontFamily:"'IBM Plex Mono',monospace"}),
+        detail:{width:320,flexShrink:0,background:OK_SURFACE,borderLeft:`1px solid ${OK_BORDER}`,overflowY:"auto",padding:16,display:"flex",flexDirection:"column"},
+        detHdr:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:14},
+        detTitle:{fontSize:12,fontWeight:700,color:OK_TEXT,wordBreak:"break-all"},
+        detSub:{fontSize:9,color:OK_MUTED,marginTop:2},
+        closeBtn:{background:"none",border:"none",color:OK_MUTED,fontSize:14,cursor:"pointer",padding:2,flexShrink:0},
+        secTitle:{fontSize:8,color:OK_BLUE,letterSpacing:2,textTransform:"uppercase",marginBottom:7,borderBottom:`1px solid ${OK_BORDER}`,paddingBottom:4},
+        dRow:{display:"flex",justifyContent:"space-between",fontSize:9,marginBottom:4},
+        dKey:{color:OK_MUTED,flexShrink:0,marginRight:8},
+        dVal:{color:"#b0bcd8",textAlign:"right",wordBreak:"break-all"},
+        histRow:{fontSize:9,padding:"4px 0",borderBottom:`1px solid #0d1020`},
+        submitBar:{flexShrink:0,background:OK_SURFACE,borderTop:`1px solid ${OK_BORDER}`,display:"flex",justifyContent:"space-between",alignItems:"center",padding:"9px 20px"},
+        btnPrimary:(en)=>({background:`linear-gradient(135deg,${OK_DARK},#0060a0)`,border:`1px solid ${OK_BLUE}`,color:OK_TEXT,padding:"7px 17px",borderRadius:4,fontSize:10,cursor:en?"pointer":"not-allowed",fontFamily:"'IBM Plex Mono',monospace",fontWeight:700,opacity:en?1:0.4}),
+      };
+  
+      if(submitted){
+        return(
+          <div style={{...S.page,alignItems:"center",justifyContent:"center"}}>
+            {toast&&<Toast {...toast}/>}
+            <div style={{maxWidth:520,textAlign:"center",padding:44,background:OK_SURFACE,border:`1px solid ${OK_BORDER}`,borderRadius:12}}>
+              <div style={{fontSize:48,color:"#20d080",marginBottom:14}}>✓</div>
+              <h2 style={{fontSize:18,color:OK_TEXT,fontWeight:700,marginBottom:8}}>Campaign Submitted</h2>
+              <p style={{fontSize:9,color:OK_MUTED,marginBottom:28}}>Campaign: OKTA-CERT-2026-Q2  ·  {filename}<br/>{new Date().toLocaleString()}</p>
+              <div style={{display:"flex",justifyContent:"center",gap:24,marginBottom:32}}>
+                {[[certified,"#20d080","Certified"],[revoked,"#e83060","Revoked"],[escalated,"#e07020","Escalated"],[undecided,OK_MUTED,"Pending"]].map(([v,c,l])=>(
+                  <div key={l} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+                    <span style={{color:c,fontSize:26,fontWeight:700}}>{v}</span>
+                    <span style={{fontSize:9,color:OK_MUTED}}>{l}</span>
+                  </div>
+                ))}
+              </div>
+              <div style={{display:"flex",gap:8,justifyContent:"center",flexWrap:"wrap"}}>
+                <button style={S.btnPrimary(true)} onClick={handleExportPDF} disabled={exporting}>{exporting?"Generating…":"⬇ Export PDF"}</button>
+                <button style={S.btn("#20d080","#082018","#20d08055")} onClick={handleExportJSON}>💾 Save JSON</button>
+                <button style={S.btn(OK_MUTED,"#0a0e1c",OK_BORDER)} onClick={()=>{setAccounts(null);setSubmitted(false);setAnimIn(false);}}>↩ New File</button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+  
+      return(
+        <div style={S.page}>
+          {toast&&<Toast {...toast}/>}
+  
+          {/* Header */}
+          <div style={{...S.hdr,opacity:animIn?1:0,transition:"opacity 0.4s"}}>
+            <div style={S.hdrL}>
+              <div style={S.logoMark}>◈ OKTA</div>
+              <div>
+                <div style={S.logoTitle}>Identity Governance <span style={S.logoBadge}>ACCESS REVIEW</span></div>
+                <div style={S.hdrSub}>Campaign: OKTA-CERT-2026-Q2  ·  Due: May 31 2026</div>
+              </div>
+            </div>
+            <div style={S.hdrR}>
+              <div style={S.badge(OK_BLUE,OK_DARK,`${OK_BLUE}44`)}>📄 {filename}</div>
+              {isResume&&<div style={S.badge("#20d080","#082018","#20d08044")}>▶ Resumed</div>}
+              <button style={S.btn("#e07020","#201008","#e0702055")} onClick={handleExportJSON}>💾 Save</button>
+              <button style={S.btn("#20d080","#082018","#20d08055")} onClick={handleExportPDF} disabled={exporting}>{exporting?"…":"⬇ PDF"}</button>
+              <button style={S.btn(OK_MUTED,"#0a0e1c",OK_BORDER)} onClick={()=>{setAccounts(null);setAnimIn(false);}}>↩</button>
+            </div>
+          </div>
+  
+          {/* Security indicators */}
+          <div style={{...S.secBar,opacity:animIn?1:0,transition:"opacity 0.4s ease 0.05s"}}>
+            <span style={{color:OK_MUTED}}>Security Indicators:</span>
+            <span style={{color:"#e83060"}}>⚠ {privNoMFA} Privileged without MFA</span>
+            <span style={{color:"#e07020"}}>⏱ {staleAccess} stale (180+ days idle)</span>
+            <span style={{color:OK_BLUE}}>{accounts.filter(a=>a.status!=="ACTIVE").length} non-active users</span>
+            <span style={{color:"#d0b020"}}>{accounts.filter(a=>a.isPrivileged==="Y").length} privileged assignments</span>
+          </div>
+  
+          {/* Progress */}
+          <div style={{...S.progSection,opacity:animIn?1:0,transition:"opacity 0.4s ease 0.08s"}}>
+            <div style={S.progHeader}>
+              <span style={S.progLabel}>Campaign Progress — {accounts.length.toLocaleString()} assignments</span>
+              <span style={S.progPct}>{progress}%</span>
+            </div>
+            <div style={S.progBarBg}><div style={S.progBarFill}/></div>
+            <div style={S.progStats}>
+              <span style={{color:OK_MUTED}}>{undecided.toLocaleString()} pending</span>
+              <span style={{color:"#20d080"}}>{certified.toLocaleString()} certified</span>
+              <span style={{color:"#e83060"}}>{revoked.toLocaleString()} revoked</span>
+              <span style={{color:"#e07020"}}>{escalated.toLocaleString()} escalated</span>
+            </div>
+          </div>
+  
+          {/* Filters */}
+          <div style={{...S.filterRow,opacity:animIn?1:0,transition:"opacity 0.4s ease 0.1s"}}>
+            <input style={S.searchInput} placeholder={`Search ${accounts.length.toLocaleString()} assignments…`} value={search} onChange={e=>{setSearch(e.target.value);setPage(0);setSelected(null);}}/>
+            <div style={S.fg}>
+              <span style={S.flabel}>RISK</span>
+              {["All","CRITICAL","HIGH","MEDIUM","LOW"].map(f=>(
+                <button key={f} style={S.fb(filter===f)} onClick={()=>{setFilter(f);setPage(0);setSelected(null);}}>{f}</button>
+              ))}
+            </div>
+            <div style={S.fg}>
+              <span style={S.flabel}>STATUS</span>
+              {["All","ACTIVE","SUSPENDED","DEPROVISIONED","LOCKED_OUT"].map(f=>(
+                <button key={f} style={S.fb(statusFilter===f)} onClick={()=>{setStatusFilter(f);setPage(0);setSelected(null);}}>{f==="All"?f:f.replace("_"," ")}</button>
+              ))}
+            </div>
+            <div style={S.fg}>
+              <span style={S.flabel}>TYPE</span>
+              {["All","Employee","Contractor","ServiceAccount","Guest"].map(f=>(
+                <button key={f} style={S.fb(userTypeFilter===f)} onClick={()=>{setUserTypeFilter(f);setPage(0);setSelected(null);}}>{f}</button>
+              ))}
+            </div>
+            <div style={S.fg}>
+              <span style={S.flabel}>DECISION</span>
+              {["All","Pending","Certified","Revoked","Escalated"].map(f=>(
+                <button key={f} style={S.fb(decisionFilter===f)} onClick={()=>{setDecisionFilter(f);setPage(0);setSelected(null);}}>{f}</button>
+              ))}
+            </div>
+            <div style={S.fg}>
+              <span style={S.flabel}>BULK ({filtered.length.toLocaleString()})</span>
+              <button style={S.btnC} onClick={()=>bulkDecide("certify")}>✓</button>
+              <button style={S.btnR} onClick={()=>bulkDecide("revoke")}>✗</button>
+              <button style={S.btnE} onClick={()=>bulkDecide("escalate")}>⚠</button>
+              <button style={{...S.btn(OK_MUTED,"#0a0e1c",OK_BORDER),padding:"3px 8px",fontSize:8}} onClick={()=>bulkDecide(null)}>↺</button>
+            </div>
+          </div>
+  
+          <div style={{padding:"4px 20px",fontSize:8,color:"#1a2240",borderBottom:`1px solid #0a0d18`}}>
+            {filtered.length.toLocaleString()} results · page {safePage+1}/{totalPages}
+          </div>
+  
+          <div style={S.body}>
+            {/* List */}
+            <div style={S.list}>
+              {paged.length===0&&<div style={{textAlign:"center",color:OK_MUTED,padding:60,fontSize:13}}>No assignments match filters.</div>}
+              {paged.map((a,i)=>{
+                const r=OK_rc(a.riskLevel); const isSel=selected===a.id;
+                return(
+                  <div key={a.id}
+                    style={{...S.card(isSel,a.decision),opacity:animIn?1:0,transform:animIn?"none":"translateY(5px)",transition:`opacity 0.3s ease ${Math.min(i*0.015,0.4)}s,transform 0.3s ease ${Math.min(i*0.015,0.4)}s,border-color 0.1s,background 0.1s`}}
+                    onClick={()=>setSelected(isSel?null:a.id)}
+                  >
+                    <div style={S.cardTop}>
+                      <div style={{...S.cardL,maxWidth:"52%"}}>
+                        <div style={S.dot(r.dot)}/>
+                        <div style={{minWidth:0}}>
+                          <div style={S.userName}>{a.displayName}</div>
+                          <div style={S.userMeta}>{a.login} · {a.department}</div>
+                        </div>
+                      </div>
+                      <div style={S.cardR}>
+                        <span style={S.riskBadge(r)}>{a.riskLevel} {a.riskScore}</span>
+                        <span style={S.statBadge(OK_sc(a.status))}>● {a.status}</span>
+                        {a.isPrivileged==="Y"&&<span style={S.privBadge}>PRIV</span>}
+                        {a.mfaEnrolled==="N"&&<span style={S.noMFABadge}>NO MFA</span>}
+                        {a.decision&&<span style={S.decBadge(a.decision)}>{a.decision==="certify"?"✓ CERT":a.decision==="revoke"?"✗ REVOKE":"⚠ ESCALATE"}</span>}
+                      </div>
+                    </div>
+                    <div style={S.cardMeta}>
+                      <span>{a.appLabel}</span>
+                      <span>Role: {a.appRoles}</span>
+                      <span>Via: {a.assignedViaGroup}</span>
+                      <span>{a.userType}</span>
+                      <span>{a.daysSinceLogin}d idle</span>
+                      <span>{a.title}</span>
+                    </div>
+                    <div style={S.cardActs} onClick={e=>e.stopPropagation()}>
+                      <button style={S.btnC} onClick={()=>decide(a.id,"certify")}>✓ Certify</button>
+                      <button style={S.btnR} onClick={()=>decide(a.id,"revoke")}>✗ Revoke</button>
+                      <button style={S.btnE} onClick={()=>decide(a.id,"escalate")}>⚠ Escalate</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+  
+            {/* Detail panel */}
+            {selectedAcc&&(
+              <div style={S.detail}>
+                <div style={S.detHdr}>
+                  <div style={{minWidth:0}}>
+                    <div style={S.detTitle}>{selectedAcc.displayName}</div>
+                    <div style={S.detSub}>{selectedAcc.login}</div>
+                  </div>
+                  <button style={S.closeBtn} onClick={()=>setSelected(null)}>✕</button>
+                </div>
+  
+                <div style={{marginBottom:14}}>
+                  <div style={S.secTitle}>User Identity</div>
+                  {[["ID",selectedAcc.id],["Login",selectedAcc.login],["Type",selectedAcc.userType],["Status",selectedAcc.status],["Department",selectedAcc.department],["Title",selectedAcc.title],["Manager",selectedAcc.managerEmail],["Location",selectedAcc.location],["Cost Center",selectedAcc.costCenter],["Employee ID",selectedAcc.employeeId],["Created",selectedAcc.created],["Last Login",selectedAcc.lastLogin],["Days Idle",selectedAcc.daysSinceLogin],["MFA Enrolled",selectedAcc.mfaEnrolled],["Password Changed",selectedAcc.passwordChanged]].map(([k,v])=>(
+                    <div key={k} style={S.dRow}><span style={S.dKey}>{k}</span><span style={{...S.dVal,color:k==="MFA Enrolled"&&v==="N"?"#d0b020":k==="Status"&&v!=="ACTIVE"?"#e07020":undefined}}>{String(v)}</span></div>
+                  ))}
+                </div>
+  
+                <div style={{marginBottom:14}}>
+                  <div style={S.secTitle}>Application Access</div>
+                  {[["App",selectedAcc.appLabel],["App ID",selectedAcc.appId],["App Name",selectedAcc.appName],["App Status",selectedAcc.appStatus],["Role",selectedAcc.appRoles],["Assignment",selectedAcc.assignmentType],["Via Group",selectedAcc.assignedViaGroup],["Assigned",selectedAcc.assignmentDate],["Privileged",selectedAcc.isPrivileged],["Risk Level",selectedAcc.riskLevel],["Risk Score",`${selectedAcc.riskScore}/100`],["Last Certified",selectedAcc.lastCertified]].map(([k,v])=>(
+                    <div key={k} style={S.dRow}><span style={S.dKey}>{k}</span><span style={{...S.dVal,color:k==="Privileged"&&v==="Y"?"#e83060":k==="Risk Level"?OK_riskRGB(v).map(x=>`${x}`).join(",")&&OK_rc(v).text:undefined}}>{String(v)}</span></div>
+                  ))}
+                </div>
+  
+                {selectedAcc.profileAttributes&&(
+                  <div style={{marginBottom:14}}>
+                    <div style={S.secTitle}>Profile Attributes</div>
+                    {selectedAcc.profileAttributes.split(",").map((attr,i)=>(
+                      <div key={i} style={{...S.histRow,color:"#8090b0",fontFamily:"'IBM Plex Mono',monospace"}}>{attr.trim()}</div>
+                    ))}
+                  </div>
+                )}
+  
+                <div style={{marginBottom:14}}>
+                  <div style={S.secTitle}>Certification History</div>
+                  {selectedAcc.certificationHistory.map((h,i)=>(
+                    <div key={i} style={{...S.histRow,color:h.status==="CERTIFIED"?"#20d080":h.status==="REVOKED"?"#e83060":h.status==="ESCALATED"?"#e07020":"#8090b0"}}>
+                      {h.date}  {h.status}  <span style={{color:OK_MUTED}}>{h.reviewer}</span>
+                    </div>
+                  ))}
+                </div>
+  
+                <div style={{display:"flex",gap:5,marginTop:"auto",paddingTop:10}}>
+                  <button style={S.btnC} onClick={()=>decide(selectedAcc.id,"certify")}>✓ Certify</button>
+                  <button style={S.btnR} onClick={()=>decide(selectedAcc.id,"revoke")}>✗ Revoke</button>
+                  <button style={S.btnE} onClick={()=>decide(selectedAcc.id,"escalate")}>⚠ Escalate</button>
+                </div>
+              </div>
+            )}
+          </div>
+  
+          {/* Pagination */}
+          <div style={S.pagination}>
+            <button style={S.pgBtn(safePage===0)} disabled={safePage===0} onClick={()=>{setPage(0);setSelected(null);}}>⟨⟨</button>
+            <button style={S.pgBtn(safePage===0)} disabled={safePage===0} onClick={()=>{setPage(p=>Math.max(0,p-1));setSelected(null);}}>⟨</button>
+            <span style={{flex:1,textAlign:"center"}}>Page {safePage+1} / {totalPages}</span>
+            <button style={S.pgBtn(safePage>=totalPages-1)} disabled={safePage>=totalPages-1} onClick={()=>{setPage(p=>Math.min(totalPages-1,p+1));setSelected(null);}}>⟩</button>
+            <button style={S.pgBtn(safePage>=totalPages-1)} disabled={safePage>=totalPages-1} onClick={()=>{setPage(totalPages-1);setSelected(null);}}>⟩⟩</button>
+          </div>
+  
+          {/* Submit bar */}
+          <div style={S.submitBar}>
+            <div style={{fontSize:9}}>
+              {undecided>0
+                ?<span style={{color:OK_MUTED}}>{undecided.toLocaleString()} of {accounts.length.toLocaleString()} still pending</span>
+                :<span style={{color:"#20d080"}}>✓ All {accounts.length.toLocaleString()} assignments reviewed</span>
+              }
+            </div>
+            <div style={{display:"flex",gap:7}}>
+              <button style={S.btn("#e07020","#201008","#e0702055")} onClick={handleExportJSON}>💾 Save JSON</button>
+              <button style={S.btn("#20d080","#082018","#20d08055")} onClick={handleExportPDF} disabled={exporting}>{exporting?"Generating…":"⬇ Export PDF"}</button>
+              <button style={S.btnPrimary(undecided===0)} disabled={undecided>0} onClick={()=>setSubmitted(true)}>Submit Campaign →</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+
+  /* ─── Access Hub 3R — Shell ──────────────────────────────── */
+  function AccessHub() {
+    const [activeTab, setActiveTab] = useState(null);
+
+    const tabStyle = (id) => ({
+      display:"flex", alignItems:"center", gap:9,
+      padding:"11px 26px",
+      background: activeTab===id ? (id==='sp' ? "#0a1828" : "#050e18") : "transparent",
+      border:"none",
+      borderBottom:`3px solid ${activeTab===id ? (id==='sp' ? BRAND.accentB : BRAND.accentO) : "transparent"}`,
+      color: activeTab===id ? (id==='sp' ? BRAND.accentB : BRAND.accentO) : BRAND.muted,
+      cursor:"pointer",
+      fontFamily: BRAND.font,
+      fontSize:11, fontWeight: activeTab===id ? 700 : 400,
+      letterSpacing:1, textTransform:"uppercase",
+      transition:"all 0.18s", whiteSpace:"nowrap",
+    });
+
+    if (activeTab === null) {
+      return (
+        <div style={{ height:"100vh", background:BRAND.bg, display:"flex", flexDirection:"column", overflow:"hidden" }}>
+          <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", padding:"14px 28px", borderBottom:`1px solid ${BRAND.border}`, background:BRAND.surface, flexShrink:0 }}>
+            <div style={{ display:"flex", alignItems:"center", gap:14 }}>
+              <div style={{ width:32, height:32, background:BRAND.accent, borderRadius:6, display:"flex", alignItems:"center", justifyContent:"center" }}>
+                <span style={{ fontSize:14, fontWeight:800, color:"#06070f", fontFamily:BRAND.display }}>3R</span>
+              </div>
+              <div>
+                <div style={{ fontFamily:BRAND.display, fontSize:16, fontWeight:800, color:BRAND.text, letterSpacing:0.5 }}>Access Hub 3R</div>
+                <div style={{ fontSize:9, color:BRAND.accent, letterSpacing:3, textTransform:"uppercase", marginTop:1 }}>Review · Renew · Revoke</div>
+              </div>
+            </div>
+            <div style={{ fontSize:9, color:BRAND.muted }}>IAM Recertification Platform · Q2 2026</div>
+          </div>
+
+          <div style={{ flex:1, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", padding:48, overflow:"auto" }}>
+            <div style={{ textAlign:"center", maxWidth:640, marginBottom:56 }}>
+              <div style={{ fontSize:10, color:BRAND.accent, letterSpacing:4, textTransform:"uppercase", marginBottom:18 }}>IAM Recertification Platform</div>
+              <h1 style={{ fontFamily:BRAND.display, fontSize:54, fontWeight:800, color:BRAND.text, lineHeight:1.08, marginBottom:14 }}>
+                Access Hub <span style={{ color:BRAND.accent }}>3R</span>
+              </h1>
+              <p style={{ fontSize:15, color:BRAND.muted, letterSpacing:2, marginBottom:8 }}>Review · Renew · Revoke</p>
+              <p style={{ fontSize:11, color:"#283050", lineHeight:1.9 }}>
+                One platform for SailPoint IdentityNow service account recertification<br/>
+                and Okta Identity Governance access reviews.
+              </p>
+            </div>
+
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:24, width:"100%", maxWidth:780 }}>
+              {/* SailPoint */}
+              <div onClick={()=>setActiveTab('sp')}
+                style={{ background:BRAND.surface, border:`1px solid ${BRAND.border}`, borderRadius:12, padding:32, cursor:"pointer", transition:"all 0.2s", position:"relative", overflow:"hidden" }}
+                onMouseEnter={e=>{e.currentTarget.style.borderColor=BRAND.accentB;e.currentTarget.style.background="#0a1020";}}
+                onMouseLeave={e=>{e.currentTarget.style.borderColor=BRAND.border;e.currentTarget.style.background=BRAND.surface;}}
+              >
+                <div style={{ position:"absolute", top:0, right:0, width:130, height:130, background:`radial-gradient(circle at 100% 0%, ${BRAND.accentB}18 0%, transparent 70%)`, pointerEvents:"none" }}/>
+                <div style={{ fontSize:9, color:BRAND.accentB, letterSpacing:3, textTransform:"uppercase", marginBottom:14 }}>SailPoint IdentityNow</div>
+                <div style={{ fontFamily:BRAND.display, fontSize:24, fontWeight:800, color:BRAND.text, marginBottom:10, lineHeight:1.2 }}>Service Account<br/>Recertification</div>
+                <div style={{ fontSize:10, color:BRAND.muted, lineHeight:1.8, marginBottom:22 }}>Certify, revoke, or escalate service account access. Review entitlements, ownership, and privilege levels.</div>
+                <div style={{ display:"flex", flexWrap:"wrap", gap:5, marginBottom:22 }}>
+                  {["Entitlements","Privilege Levels","Cert History","Risk Scoring","Bulk Actions"].map(t=>(
+                    <span key={t} style={{ fontSize:8, color:BRAND.accentB, background:"#0a1828", border:`1px solid ${BRAND.accentB}44`, padding:"2px 8px", borderRadius:3 }}>{t}</span>
+                  ))}
+                </div>
+                <div style={{ fontSize:11, color:BRAND.accentB, fontWeight:700 }}>Open SailPoint Tool →</div>
+              </div>
+
+              {/* Okta */}
+              <div onClick={()=>setActiveTab('okta')}
+                style={{ background:BRAND.surface, border:`1px solid ${BRAND.border}`, borderRadius:12, padding:32, cursor:"pointer", transition:"all 0.2s", position:"relative", overflow:"hidden" }}
+                onMouseEnter={e=>{e.currentTarget.style.borderColor=BRAND.accentO;e.currentTarget.style.background="#05101a";}}
+                onMouseLeave={e=>{e.currentTarget.style.borderColor=BRAND.border;e.currentTarget.style.background=BRAND.surface;}}
+              >
+                <div style={{ position:"absolute", top:0, right:0, width:130, height:130, background:`radial-gradient(circle at 100% 0%, ${BRAND.accentO}18 0%, transparent 70%)`, pointerEvents:"none" }}/>
+                <div style={{ fontSize:9, color:BRAND.accentO, letterSpacing:3, textTransform:"uppercase", marginBottom:14 }}>◈ Okta Identity Governance</div>
+                <div style={{ fontFamily:BRAND.display, fontSize:24, fontWeight:800, color:BRAND.text, marginBottom:10, lineHeight:1.2 }}>User App Access<br/>Review</div>
+                <div style={{ fontSize:10, color:BRAND.muted, lineHeight:1.8, marginBottom:22 }}>Surface MFA gaps, stale access, privileged assignments, and contractor accounts across your Okta tenant.</div>
+                <div style={{ display:"flex", flexWrap:"wrap", gap:5, marginBottom:22 }}>
+                  {["MFA Enforcement","Stale Access","Privileged Users","Group Assignments","Security Findings"].map(t=>(
+                    <span key={t} style={{ fontSize:8, color:BRAND.accentO, background:"#050e18", border:`1px solid ${BRAND.accentO}44`, padding:"2px 8px", borderRadius:3 }}>{t}</span>
+                  ))}
+                </div>
+                <div style={{ fontSize:11, color:BRAND.accentO, fontWeight:700 }}>Open Okta Tool →</div>
+              </div>
+            </div>
+
+            <div style={{ display:"flex", gap:44, marginTop:52, fontSize:10, color:BRAND.muted }}>
+              {[["3","Datasets per tool"],["1,000","Rows each"],["CSV + JSON","Import / Export"],["PDF","Audit report"]].map(([v,l])=>(
+                <div key={l} style={{ textAlign:"center" }}>
+                  <div style={{ fontFamily:BRAND.display, fontSize:22, fontWeight:800, color:BRAND.accent, marginBottom:3 }}>{v}</div>
+                  <div style={{ fontSize:9, letterSpacing:1 }}>{l}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div style={{ height:"100vh", background:BRAND.bg, display:"flex", flexDirection:"column", overflow:"hidden" }}>
+        {/* Nav */}
+        <div style={{ display:"flex", alignItems:"center", borderBottom:`1px solid ${BRAND.border}`, background:BRAND.surface, flexShrink:0 }}>
+          <div onClick={()=>setActiveTab(null)}
+            style={{ display:"flex", alignItems:"center", gap:10, padding:"0 18px", borderRight:`1px solid ${BRAND.border}`, cursor:"pointer", height:44, flexShrink:0 }}>
+            <div style={{ width:26, height:26, background:BRAND.accent, borderRadius:5, display:"flex", alignItems:"center", justifyContent:"center" }}>
+              <span style={{ fontSize:11, fontWeight:800, color:"#06070f", fontFamily:BRAND.display }}>3R</span>
+            </div>
+            <div>
+              <div style={{ fontFamily:BRAND.display, fontSize:12, fontWeight:800, color:BRAND.text, lineHeight:1.2 }}>Access Hub 3R</div>
+              <div style={{ fontSize:7, color:BRAND.accent, letterSpacing:2 }}>REVIEW · RENEW · REVOKE</div>
+            </div>
+          </div>
+          <button style={tabStyle('sp')}   onClick={()=>setActiveTab('sp')}>⬡ SailPoint</button>
+          <button style={tabStyle('okta')} onClick={()=>setActiveTab('okta')}>◈ Okta</button>
+          <div style={{ flex:1 }}/>
+          <div style={{ fontSize:9, color:BRAND.muted, paddingRight:18 }}>Q2 2026 · IAM Recertification</div>
+        </div>
+        <div style={{ flex:1, overflow:"hidden", display:"flex", flexDirection:"column" }}>
+          {activeTab==='sp'   && <SPApp   key="sp"/>}
+          {activeTab==='okta' && <OktaApp key="okta"/>}
+        </div>
+      </div>
+    );
+  }
+
+  ReactDOM.createRoot(document.getElementById("root")).render(<AccessHub/>);
+</script>
